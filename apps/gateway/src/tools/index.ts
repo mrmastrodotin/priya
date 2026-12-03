@@ -7,6 +7,9 @@ import { createTerminalTools } from "../terminal/tools.js";
 import { createSystemTools } from "../system/terminal.js";
 import { createComputerMcp } from "../computer/mcpClient.js";
 import { createScreenLocateTool } from "../computer/locateTool.js";
+import { createUiAutomationTools } from "../computer/uiTools.js";
+import { createWindowProbe } from "../computer/window.js";
+import { runSubprocess } from "../runtime/subprocess.js";
 import { createWhatsAppTools } from "../whatsapp/tools.js";
 import { createGmailTools } from "../gmail/tools.js";
 import { configureTools, registerTool, type ToolDef } from "./registry.js";
@@ -30,9 +33,15 @@ export function registerAllTools(deps: { memory: MemoryStore; bridge?: Parameter
   const deniedPaths = [config.whatsappAuthDir, config.gmailTokenPath, config.gmailCredentialsPath];
   const computer = createComputerMcp({ cwd: path.resolve(root, "apps/gateway"), deps: { artifactRoot: config.computerArtifactsDir },
     registerTool, requireConfirmation: config.requireConfirmationForRisky });
-  // Read-only coordinate lookup for the current screenshot. Registered only when
-  // computer control is enabled, because it reads that provider's observation.
-  if (config.computerUseEnabled) registerTool(createScreenLocateTool());
+  // Desktop tools that need the active-window identity share one probe, so the
+  // window a control is grounded in is resolved by the runtime, not the model.
+  const probe = createWindowProbe({ runner: runSubprocess, cwd: root });
+  if (config.computerUseEnabled) {
+    registerTool(createScreenLocateTool(probe));
+    // Accessibility-tree ("DOM level") control: act on named elements instead
+    // of guessing pixels.
+    for (const tool of createUiAutomationTools({ runner: runSubprocess, cwd: root, probe })) registerTool(tool);
+  }
   registerToolModules({
     memory: () => createMemoryTools(deps.memory),
     files: () => createFilesTools({ exportsDir: path.resolve(dataRoot, "exports"), codebaseRoot: root,

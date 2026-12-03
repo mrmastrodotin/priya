@@ -99,7 +99,8 @@ export function toolInstructions(query?: string): string {
     pathsLine,
     "To use one, end your reply with exactly one line and nothing after it:", '[TOOL: tool_name {"arg": "value"}]',
     "The gateway will return a result or an approval preview. Never invent results or repeat uncertain side effects.",
-    registry.has("locateOnScreen") ? "For desktop input: take a screenshot, call locateOnScreen with one control name, then pass its x,y unchanged. Never scale coordinates." : "",
+    registry.has("locateOnScreen") ? "For desktop input: take a screenshot, call locateOnScreen with one control name, then pass its groundingId to the pointer action. Do NOT send coordinates; the runtime supplies the point and refuses ones you invent." : "",
+    registry.has("uiAction") ? "Prefer uiInspect/uiAction for native Windows controls: address them by name or automationId instead of pixel clicking. Never touch a window that uiInspect reports as unsafeToModify." : "",
     "Enabled tools: " + available.map((tool) => tool.name).join(", "), ...lines].filter(Boolean).join("\n");
 }
 

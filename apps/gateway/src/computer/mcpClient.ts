@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PreparedToolAction, ToolDef, ToolExecutionContext, ToolTurn } from "../tools/registry.js";
 import { captureIsCurrent, invalidateCapture } from "./capture.js";
+import { consumeGrounding, resolveGrounding } from "./grounding.js";
 
 const MAX_STEPS = 12;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -97,13 +98,27 @@ function validateKnown(args: Record<string, unknown>): void {
   // captureId is the caller's own provenance token: it proves the coordinate was
   // grounded on the live screenshot. It is checked and then stripped, so the
   // native tool never receives it.
-  if (Object.keys(args).some((key) => !["action", "coordinate", "text", "captureId"].includes(key)) || typeof args.action !== "string" || !ACTIONS.has(args.action)) {
+  if (Object.keys(args).some((key) => !["action", "coordinate", "text", "captureId", "groundingId"].includes(key)) || typeof args.action !== "string" || !ACTIONS.has(args.action)) {
     throw new Error("Invalid computer action or unknown argument");
   }
   if (args.captureId !== undefined && (typeof args.captureId !== "string" || args.captureId.length > 120)) {
     throw new Error("captureId must be a short string from locateOnScreen");
   }
+  if (args.groundingId !== undefined && (typeof args.groundingId !== "string" || args.groundingId.length > 120)) {
+    throw new Error("groundingId must be a short id from locateOnScreen");
+  }
   const action = args.action;
+  // A pointer action must name a runtime grounding record, not a raw point the
+  // planner made up. Inline coordinates stay accepted for screenshot-free
+  // read-only actions only; anything that moves the pointer or types needs
+  // provenance. Keyboard actions legitimately carry no coordinate.
+  const pointerAction = ["mouse_move", "left_click", "left_click_drag", "right_click", "middle_click", "double_click", "scroll"].includes(action);
+  if (pointerAction && args.groundingId === undefined) {
+    throw new Error("Pointer actions require a groundingId issued by locateOnScreen; raw coordinates are not accepted from the planner");
+  }
+  if (args.groundingId !== undefined && !pointerAction) {
+    throw new Error("groundingId is only meaningful for pointer actions");
+  }
   if (args.coordinate !== undefined && (!Array.isArray(args.coordinate) || args.coordinate.length !== 2 || args.coordinate.some((v) => !Number.isSafeInteger(v) || Number(v) < 0 || Number(v) >= MAX_IMAGE_EDGE))) {
     throw new Error("coordinate must be two nonnegative IMAGE-space integer pixels below 2048");
   }
@@ -299,6 +314,17 @@ export function createComputerMcp(options: ComputerMcpOptions) {
       throw new Error("These coordinates belong to an older screenshot. Take a fresh screenshot and locate the control again.");
     }
     if (Array.isArray(args.coordinate) && (Number(args.coordinate[0]) >= observation.width || Number(args.coordinate[1]) >= observation.height)) throw new Error("coordinate is outside the analyzed screenshot IMAGE space; do not scale coordinates yourself");
+    // Resolve the runtime grounding record and replace any caller-supplied point
+    // with the one the runtime issued. A planner cannot influence the pixel.
+    if (typeof args.groundingId === "string") {
+      const record = resolveGrounding(args.groundingId, turn);
+      const supplied = Array.isArray(args.coordinate) ? args.coordinate : undefined;
+      if (supplied && (Number(supplied[0]) !== record.x || Number(supplied[1]) !== record.y)) {
+        throw new Error("The supplied coordinate does not match the grounding record; the runtime will not accept an altered point");
+      }
+      if (record.x >= observation.width || record.y >= observation.height) throw new Error("The grounding record is outside the analyzed screenshot");
+      args.coordinate = [record.x, record.y];
+    }
   }
   async function capture(result: unknown, turn: ToolTurn, signal: AbortSignal): Promise<string> {
     const png = pngResult(result);
@@ -328,14 +354,17 @@ export function createComputerMcp(options: ComputerMcpOptions) {
         callSignal.throwIfAborted();
         turn.computerSteps++;
         if ((!input.readonly || isScreenshot) && turn.observation) turn.observation.seen = false;
-        // captureId is our provenance token, not part of the provider's schema.
+        // captureId/groundingId are our provenance tokens, not provider fields.
         // Build the native arguments from a frozen copy so the provider still
-        // receives exactly what was approved, minus that token.
+        // receives exactly what was approved.
         const nativeArgs: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(input.args)) {
-          if (key !== "captureId") nativeArgs[key] = value;
+          if (key !== "captureId" && key !== "groundingId") nativeArgs[key] = value;
         }
         Object.freeze(nativeArgs);
+        if (Array.isArray(nativeArgs.coordinate)) Object.freeze(nativeArgs.coordinate);
+        // The record is spent before the click: a retry cannot click twice.
+        if (typeof input.args.groundingId === "string") consumeGrounding(input.args.groundingId);
         const result = await client!.callTool({ name: input.entry.native, arguments: nativeArgs }, undefined, { signal: callSignal, timeout: timeoutMs, resetTimeoutOnProgress: false });
         callSignal.throwIfAborted();
         // Any input changes the screen, so grounded coordinates are spent.
@@ -436,7 +465,14 @@ export function createComputerMcp(options: ComputerMcpOptions) {
               argsSchema: JSON.stringify(compactSchema(schema)),
               timeoutMs: timeoutMs + closeTimeoutMs + 100,
               requiresConfirmation: (args) => {
-                try { const input = validate(name, args); return !input.readonly || input.confirmation; } catch { return true; }
+                try {
+                  const input = validate(name, args);
+                  // Trusted metadata decides: read-only observations never prompt,
+                  // and the model's confirmBeforeAction can only add approval for a
+                  // mutation — it can never opt itself out of it.
+                  if (input.readonly) return false;
+                  return true;
+                } catch { return true; }
               },
               run: (args, context) => execute(name, args, context),
               prepare: (args, context) => prepare(name, args, context),

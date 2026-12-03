@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { config } from "../config.js";
 import { streamChat, type ChatMessage, type ChatStats } from "../ollama.js";
 import { getTool, parseToolCall, prepareTool, runTool, toolNeedsConfirmation, type PreparedToolAction, type ToolExecutionContext, type ToolTurn } from "../tools/registry.js";
+import { Ledger, completionVerdict, withheldCompletion, type OperationKind } from "../computer/ledger.js";
+import { approvalRequired, checkGuiOnly, classifyOperation, isGuiOnlyTask } from "../computer/policy.js";
 
 export interface TurnResult { reply: string; stats?: ChatStats; pending?: { tool: string; args?: Record<string, unknown>; action: PreparedToolAction } }
 interface RunnerOptions {
@@ -18,9 +20,14 @@ interface RunnerOptions {
   /** Consecutive tool failures tolerated with one bounded re-plan each before an honest stop. */
   errorTolerance?: number;
 }
+/** Tools whose own result is authoritative proof of the outcome. A shell exit
+ *  code and a send confirmation are deterministic evidence; a GUI change is not,
+ *  so those wait for a fresh screenshot instead. */
+const SELF_VERIFYING = /^(runPowerShell|terminal_exec|notifyMeOnWhatsApp|send_whatsapp|sendEmail|sendWhatsAppFile)$/;
+
 export function createTurnRunner(options: RunnerOptions = {}) {
   const chat = options.chat ?? streamChat;
-  let task: { messages: ChatMessage[]; question: string; steps: number; turn: ToolTurn; controller: AbortController; errors: number; pending?: { tool: string; args?: Record<string, unknown>; action: PreparedToolAction }; lastApprovedSignature?: string } | undefined;
+  let task: { messages: ChatMessage[]; question: string; steps: number; turn: ToolTurn; controller: AbortController; errors: number; pending?: { tool: string; args?: Record<string, unknown>; action: PreparedToolAction }; lastApprovedSignature?: string; ledger: Ledger; pendingEntryId?: string; guiOnly: boolean } | undefined;
   let initial: { reply: string; stats?: ChatStats } | undefined;
   const clear = () => { initial = undefined; task?.controller.abort(new Error("Turn cancelled")); task?.pending?.action.release?.(); task = undefined; };
   const context = (active: NonNullable<typeof task>): ToolExecutionContext => ({ signal: active.controller.signal, turn: active.turn });
@@ -77,7 +84,13 @@ export function createTurnRunner(options: RunnerOptions = {}) {
       else stats = await chat(active.messages, { onDelta: (piece) => { reply += piece; } }, { signal: active.controller.signal, maxOutputChars: 28_000 });
       active.controller.signal.throwIfAborted();
       const call = parseToolCall(reply);
-      if (!call) { task = undefined; return { reply: reply.trim(), stats }; }
+      if (!call) {
+        // The model wants to answer in prose. Anything it changed must be backed
+        // by verification before that answer can be treated as done.
+        const verdict = completionVerdict(active.ledger);
+        task = undefined;
+        return { reply: verdict.ok ? reply.trim() : withheldCompletion(verdict), stats };
+      }
       if (++active.steps > (options.maxSteps ?? 24)) { clear(); return { reply: "Task step limit reached. I stopped without executing another action.", stats }; }
       if (options.authorize && !options.authorize(call.name, call.args, active.question)) {
         clear(); return { reply: "Tool action was not authorized by the owner's request. No action ran.", stats };
@@ -114,6 +127,18 @@ export function createTurnRunner(options: RunnerOptions = {}) {
         active.lastApprovedSignature = approvedSignature;
         return { reply: "Approval required. Nothing executed yet.", stats, pending: active.pending };
       }
+      // A GUI-only constraint cannot be bypassed by quietly switching to a file
+      // or shell tool, and a read-only tool never asks for approval whatever the
+      // model requested.
+      const guiDecision = checkGuiOnly(call.name, active.guiOnly);
+      if (!guiDecision.allowed) {
+        active.errors++;
+        append(active, reply, `[refused: ${call.name}]`, guiDecision.reason ?? "This tool is not allowed for this task.");
+        if (active.errors > (options.errorTolerance ?? 0)) { clear(); return { reply: guiDecision.reason ?? "That tool is not allowed here.", stats }; }
+        continue;
+      }
+      const kind: OperationKind = classifyOperation(call.name, call.args);
+      const needsApproval = toolNeedsConfirmation(call.name, call.args) && approvalRequired(kind, { requireConfirmationForRisky: true });
       const signature = `${call.name}:${JSON.stringify(call.args)}`;
       // Check BEFORE executing: a duplicate must never run a second time.
       if (!computer && succeeded.has(signature)) {
@@ -127,17 +152,38 @@ export function createTurnRunner(options: RunnerOptions = {}) {
         active.errors = 0;
         continue;
       }
+      // Every mutating action is tracked in the authoritative ledger.
+      const entry = kind === "observe" ? undefined : active.ledger.propose(call.name, kind, JSON.stringify(call.args ?? {}).slice(0, 200));
+      if (entry && needsApproval) active.ledger.transition(entry.id, "AWAITING_APPROVAL");
       const result = await runTool(call.name, call.args, context(active));
-      if (!result.startsWith("ERROR:")) succeeded.add(signature);
+      const failed = result.startsWith("ERROR:");
+      if (entry) {
+        if (failed) active.ledger.transition(entry.id, "FAILED");
+        else if (SELF_VERIFYING.test(call.name)) {
+          // The tool's own response is the evidence (exit code, delivery result).
+          active.ledger.transition(entry.id, "EXECUTED");
+          active.ledger.transition(entry.id, "VERIFIED", `authoritative result from ${call.name}`);
+        } else active.ledger.transition(entry.id, "EXECUTED");
+      }
+      if (!failed) succeeded.add(signature);
       append(active, reply, result, options.verify?.(call.name, call.args, result));
-      active.errors = result.startsWith("ERROR:") ? active.errors + 1 : 0;
+      active.errors = failed ? active.errors + 1 : 0;
       await options.onResult?.({ name: call.name, args: call.args, result, steps: active.steps });
-      if (result.startsWith("ERROR:")) {
+      if (failed) {
         if (active.errors > (options.errorTolerance ?? 0)) { clear(); return { reply: result, stats }; }
         // One bounded re-plan: the next continuation already carries the failure text.
         continue;
       }
-      if (computer && call.args.action === "get_screenshot") await observe(active);
+      if (computer && call.args.action === "get_screenshot") {
+        await observe(active);
+        // A fresh post-action observation is the verification evidence for any
+        // mutation that is still awaiting confirmation.
+        for (const pendingEntry of active.ledger.unverifiedMutations()) {
+          if (pendingEntry.state === "EXECUTED") {
+            active.ledger.transition(pendingEntry.id, "VERIFIED", `confirmed by screenshot after ${pendingEntry.tool}`);
+          }
+        }
+      }
     }
     throw new Error("Turn cancelled");
   };
@@ -147,7 +193,8 @@ export function createTurnRunner(options: RunnerOptions = {}) {
       if (task) throw new Error("An existing task is active or awaiting approval; cancel it first");
       const controller = new AbortController();
       task = { messages: messages.map((message) => ({ ...message })), question, steps: 0, controller, errors: 0,
-        turn: { id: randomUUID(), computerSteps: 0, maxComputerSteps: options.maxComputerSteps ?? 12, signal: controller.signal } };
+        turn: { id: randomUUID(), computerSteps: 0, maxComputerSteps: options.maxComputerSteps ?? 12, signal: controller.signal },
+        ledger: new Ledger(), guiOnly: isGuiOnlyTask(question) };
       if (initialReply !== undefined) initial = { reply: initialReply, stats: initialStats };
       try { return await drive(); } catch (error) { clear(); throw error; }
     },
