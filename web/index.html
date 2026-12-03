@@ -379,6 +379,26 @@
         setTimeout(function () { approve.disabled = true; cancel.disabled = true; }, Math.max(0, Date.parse(m.expiresAt) - Date.now()));
         return;
       }
+      if (m.type === "approval") {
+        var osCard = addMessage("system", "Approve this action?\n\n" + m.preview);
+        var osApprove = P.el("button", "button", "Approve");
+        var osCancel = P.el("button", "button", "Cancel");
+        var osId = m.id;
+        function osAct(type) {
+          if (!ws || ws.readyState !== WebSocket.OPEN || busy) return;
+          osApprove.disabled = true; osCancel.disabled = true;
+          busy = true; updateControls(); ws.send(JSON.stringify({ type: type, confirmationId: osId }));
+        }
+        osApprove.addEventListener("click", function () { osAct("confirm_os_action"); });
+        osCancel.addEventListener("click", function () { osAct("cancel_os_action"); });
+        osCard.appendChild(osApprove); osCard.appendChild(osCancel);
+        setTimeout(function () { osApprove.disabled = true; osCancel.disabled = true; }, Math.max(0, Date.parse(m.expiresAt) - Date.now()));
+        return;
+      }
+      if (m.type === "approval_expired") {
+        addMessage("system", m.message || "Approval expired. Nothing was executed.");
+        settle(); return;
+      }
       if (m.type === "interaction") {
         if (P.Rich) P.Rich.expireInteractions(thread);
         if (!bubble) bubble = addMessage("priya", "");

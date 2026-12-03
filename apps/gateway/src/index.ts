@@ -18,6 +18,7 @@ import { seedStrategies } from "./agent/seed.js";
 import type { TurnResult } from "./agent/turn.js";
 import { describeLocalImage } from "./agent/vision.js";
 import { createSelfApprovals } from "./tools/approvals.js";
+import { createBrowserApprovals } from "./tools/browserApprovals.js";
 import { wantsEscalation, stripEscalationTrigger, escalateToCloud, escalationStatus } from "./cloudEscalation.js";
 import { healthMessage } from "./runtime/health.js";
 import { createLifecycle } from "./runtime/lifecycle.js";
@@ -610,6 +611,11 @@ wss.on("connection", (ws) => {
     } });
   browserRunners.add(engine);
   let taskQuestion = "";
+  // Desktop/file approvals in this window. WhatsApp stays the lane when it is
+  // paired, because it reaches the owner away from the keyboard; otherwise the
+  // owner can approve right here instead of being unable to act at all.
+  const localApprovals = createBrowserApprovals({ send: (event) => deliver(ws, event) });
+  let taskQuestionForApproval = "";
   const offerResult = async (result: TurnResult): Promise<string> => {
     if (!result.pending) {
       deliver(ws, { type: "done", reply: result.reply, background: true });
@@ -618,9 +624,26 @@ wss.on("connection", (ws) => {
       return result.reply;
     }
     const turn = engine.turn!;
-    const preview = await selfApprovals.propose(result.pending.tool, result.pending.action, { context: { signal: turn.signal, turn },
-      onCancel: () => engine.clear(), onResult: async (value) => offerResult(await engine.resume(value)) });
-    if (preview.startsWith("ERROR:")) engine.clear();
+    const callbacks = { context: { signal: turn.signal, turn },
+      onCancel: () => { localApprovals.clear(); engine.clear(); },
+      onResult: async (value: string) => offerResult(await engine.resume(value)) };
+    if (!selfApprovals.current() && !whatsappBridge.connected) {
+      // No paired phone: ask the owner in their own window.
+      const local = localApprovals.propose(result.pending.tool, result.pending.action, callbacks);
+      if (local.startsWith("ERROR:")) engine.clear();
+      return local;
+    }
+    const preview = await selfApprovals.propose(result.pending.tool, result.pending.action, callbacks);
+    if (preview.startsWith("ERROR:")) {
+      // WhatsApp unavailable or busy: fall back to the owner's window only when
+      // no WhatsApp offer is actually outstanding.
+      if (!selfApprovals.current()) {
+        const local = localApprovals.propose(result.pending.tool, result.pending.action, callbacks);
+        if (local.startsWith("ERROR:")) engine.clear();
+        return local;
+      }
+      engine.clear();
+    }
     return preview;
   };
   browserApprovals.add(confirmations);
@@ -711,6 +734,17 @@ wss.on("connection", (ws) => {
 
     if (msg.type === "confirm_action") {
       const result = await confirmations.confirm(msg.confirmationId);
+      send(ws, { type: "info", message: result });
+      return;
+    }
+    // Desktop/file action approval in this window (used when WhatsApp is unpaired).
+    if (msg.type === "confirm_os_action") {
+      const result = await localApprovals.confirm(msg.confirmationId);
+      send(ws, { type: "info", message: result });
+      return;
+    }
+    if (msg.type === "cancel_os_action") {
+      const result = localApprovals.cancel(msg.confirmationId);
       send(ws, { type: "info", message: result });
       return;
     }

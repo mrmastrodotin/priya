@@ -10,6 +10,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PreparedToolAction, ToolDef, ToolExecutionContext, ToolTurn } from "../tools/registry.js";
+import { captureIsCurrent, invalidateCapture } from "./capture.js";
 
 const MAX_STEPS = 12;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -93,8 +94,14 @@ function snapshot(args: Record<string, unknown>): { args: Record<string, unknown
 }
 
 function validateKnown(args: Record<string, unknown>): void {
-  if (Object.keys(args).some((key) => !["action", "coordinate", "text"].includes(key)) || typeof args.action !== "string" || !ACTIONS.has(args.action)) {
+  // captureId is the caller's own provenance token: it proves the coordinate was
+  // grounded on the live screenshot. It is checked and then stripped, so the
+  // native tool never receives it.
+  if (Object.keys(args).some((key) => !["action", "coordinate", "text", "captureId"].includes(key)) || typeof args.action !== "string" || !ACTIONS.has(args.action)) {
     throw new Error("Invalid computer action or unknown argument");
+  }
+  if (args.captureId !== undefined && (typeof args.captureId !== "string" || args.captureId.length > 120)) {
+    throw new Error("captureId must be a short string from locateOnScreen");
   }
   const action = args.action;
   if (args.coordinate !== undefined && (!Array.isArray(args.coordinate) || args.coordinate.length !== 2 || args.coordinate.some((v) => !Number.isSafeInteger(v) || Number(v) < 0 || Number(v) >= MAX_IMAGE_EDGE))) {
@@ -286,6 +293,11 @@ export function createComputerMcp(options: ComputerMcpOptions) {
     const observation = turn.observation;
     if (!observation?.seen) throw new Error("Call get_screenshot and have the parent vision loop analyze it before computer input");
     if (!Number.isSafeInteger(observation.width) || !Number.isSafeInteger(observation.height) || observation.width < 1 || observation.height < 1 || observation.width > MAX_IMAGE_EDGE || observation.height > MAX_IMAGE_EDGE || observation.mimeType !== "image/png") throw new Error("Invalid analyzed screenshot observation; call get_screenshot");
+    // A grounded coordinate must still belong to the live capture. This is the
+    // last gate before a real click lands somewhere.
+    if (typeof args.captureId === "string" && !captureIsCurrent(turn, args.captureId)) {
+      throw new Error("These coordinates belong to an older screenshot. Take a fresh screenshot and locate the control again.");
+    }
     if (Array.isArray(args.coordinate) && (Number(args.coordinate[0]) >= observation.width || Number(args.coordinate[1]) >= observation.height)) throw new Error("coordinate is outside the analyzed screenshot IMAGE space; do not scale coordinates yourself");
   }
   async function capture(result: unknown, turn: ToolTurn, signal: AbortSignal): Promise<string> {
@@ -296,6 +308,8 @@ export function createComputerMcp(options: ComputerMcpOptions) {
     const filePath = path.join(root, `priya-computer-${randomUUID()}.png`);
     await fs.writeFile(filePath, png.bytes, { flag: "wx", mode: 0o600 });
     if (signal.aborted) { await fs.unlink(filePath).catch(() => {}); signal.throwIfAborted(); }
+    // A new capture retires any coordinates grounded on the previous one.
+    invalidateCapture(turn);
     turn.observation = { filePath, data: png.data, mimeType: "image/png", width: png.width, height: png.height, seen: false };
     return JSON.stringify({ filePath, mimeType: "image/png", image_width: png.width, image_height: png.height, coordinateSpace: "image", seen: false, note: "Local screenshot saved; the parent vision loop must analyze it before input. Do not expose this private image or scale its coordinates." });
   }
@@ -314,8 +328,18 @@ export function createComputerMcp(options: ComputerMcpOptions) {
         callSignal.throwIfAborted();
         turn.computerSteps++;
         if ((!input.readonly || isScreenshot) && turn.observation) turn.observation.seen = false;
-        const result = await client!.callTool({ name: input.entry.native, arguments: input.args }, undefined, { signal: callSignal, timeout: timeoutMs, resetTimeoutOnProgress: false });
+        // captureId is our provenance token, not part of the provider's schema.
+        // Build the native arguments from a frozen copy so the provider still
+        // receives exactly what was approved, minus that token.
+        const nativeArgs: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(input.args)) {
+          if (key !== "captureId") nativeArgs[key] = value;
+        }
+        Object.freeze(nativeArgs);
+        const result = await client!.callTool({ name: input.entry.native, arguments: nativeArgs }, undefined, { signal: callSignal, timeout: timeoutMs, resetTimeoutOnProgress: false });
         callSignal.throwIfAborted();
+        // Any input changes the screen, so grounded coordinates are spent.
+        if (!input.readonly) invalidateCapture(turn);
         if (!record(result) || result.isError) throw new Error("Computer MCP returned a failure");
         if (isScreenshot) return capture(result, turn, callSignal);
         if (!Array.isArray(result.content) || result.content.length > 100) throw new Error("Invalid computer MCP response");
