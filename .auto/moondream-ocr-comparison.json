@@ -1,0 +1,54 @@
+{
+  "model": "moondream",
+  "fixtures": [
+    {
+      "fixture": "simple",
+      "model": "moondream",
+      "exitCode": 0,
+      "seconds": 10.38,
+      "expected": "HELLO PRIYA 42",
+      "output": "## Page 1\n\n*[Image OCR]\nThe image features a gray and white striped bar that stretches into the entire width of the frame. Below the striped bar, there is black text that reads \"Hello Priya 42\". This contrast between the gray and white stripes, as well as the black text, makes the information easy to read and understand. A sense of movement can be derived from the horizontal lines of the bar, suggesting it may be a repeating element.\n\nIn the image, there is no other visible object or person. The focus remains firmly on the striped bar and its accompanying black text.\n[End OCR]*",
+      "diagnostics": "PRIYA_CONVERSION {\"warnings\": [\"Vision OCR is unverified and may invent or omit text. Check it against the original document.\", \"OCR conversion coverage is unverified; the converter may silently skip images or pages.\"], \"ocr\": true, \"conversionStatus\": \"ocr-unverified\", \"ocrCalls\": 1, \"ocrSuccesses\": 1}\n",
+      "exactNormalized": false,
+      "importantValuesMatched": [
+        "HELLO",
+        "PRIYA",
+        "42"
+      ],
+      "importantValuesTotal": 3,
+      "wordErrorRate": 31.667
+    },
+    {
+      "fixture": "business",
+      "model": "moondream",
+      "exitCode": 0,
+      "seconds": 4.97,
+      "expected": "Invoice: INV-2026-104\nRevenue: 1450.75 INR\nRefund deadline: 30 days",
+      "output": "## Page 1\n\n*[Image OCR]\nThe image features a rectangular gray background with black text that includes information about an Invoice, Revenue, and Refund deadline. The text provides a breakdown of the Inventories revenue: a total of fifteen invoices were sent out at the time of this image. There is also a discussion regarding the date of which the invoices include a 30-day return deadline.\n[End OCR]*",
+      "diagnostics": "PRIYA_CONVERSION {\"warnings\": [\"Vision OCR is unverified and may invent or omit text. Check it against the original document.\", \"OCR conversion coverage is unverified; the converter may silently skip images or pages.\"], \"ocr\": true, \"conversionStatus\": \"ocr-unverified\", \"ocrCalls\": 1, \"ocrSuccesses\": 1}\n",
+      "exactNormalized": false,
+      "importantValuesMatched": [
+        "30"
+      ],
+      "importantValuesTotal": 3,
+      "wordErrorRate": 4.833
+    },
+    {
+      "fixture": "technical",
+      "model": "moondream",
+      "exitCode": 3,
+      "seconds": 4.47,
+      "expected": "IPv4 subnet: 192.168.1.0/26\nUsable hosts: 62\nDose: 0.5 mg (test data only)",
+      "output": "",
+      "diagnostics": "PRIYA_CONVERSION {\"warnings\": [\"Vision OCR is unverified and may invent or omit text. Check it against the original document.\", \"OCR conversion coverage is unverified; the converter may silently skip images or pages.\", \"A vision OCR request returned no text; this image may have been omitted.\"], \"ocr\": true, \"conversionStatus\": \"empty\", \"ocrCalls\": 1, \"ocrSuccesses\": 0}\nno extractable text; page scaffolding and image metadata alone are not document text\n",
+      "exactNormalized": false,
+      "importantValuesMatched": [],
+      "importantValuesTotal": 4,
+      "wordErrorRate": 1.0
+    }
+  ],
+  "exactPasses": 0,
+  "valueMatches": 4,
+  "valueTotal": 10,
+  "meanWordErrorRate": 12.5
+}

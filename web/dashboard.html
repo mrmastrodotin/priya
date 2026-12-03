@@ -1,0 +1,779 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<meta name="theme-color" content="#0a0d0c" />
+<meta name="description" content="Priya's memory, recent activity, documents and connection status." />
+<link rel="icon" href="data:," />
+<link rel="stylesheet" href="/app.css" />
+<title>Priya · Overview</title>
+<style>
+  /* Quiet surfaces distinguish overview, memory and expanded details.
+     Colour and chevron motion indicate disclosure state, never activity. */
+  body.dashboard {
+    background:
+      radial-gradient(1100px 460px at 50% -160px, rgba(99, 230, 210, 0.07), transparent 65%),
+      var(--bg);
+  }
+  .dashboard *, .dashboard *::before, .dashboard *::after {
+    scroll-behavior: auto;
+  }
+  .overview-shell {
+    width: 100%;
+    max-width: none; /* spread across the full window; tiles and hairlines carry the structure */
+    margin: 0 auto;
+    padding-right: max(var(--s6), env(safe-area-inset-right));
+    padding-left: max(var(--s6), env(safe-area-inset-left));
+  }
+  .overview-header { border-bottom: 1px solid var(--line); background: var(--surface); }
+  .overview-header__inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s4);
+    min-height: 64px;
+    padding-top: var(--s2);
+    padding-bottom: var(--s2);
+  }
+  .dashboard .brand {
+    align-items: center;
+    min-height: 44px;
+    font: inherit;
+    font-weight: 600;
+    font-size: var(--fs-lg);
+    letter-spacing: normal;
+  }
+  .back-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 var(--s3);
+    border-radius: var(--r2);
+    color: var(--muted);
+    font-size: var(--fs-sm);
+    transition: color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+  }
+  .back-link:hover, .back-link:active { color: var(--ink); background: var(--surface-2); }
+  .dashboard a[href], .dashboard summary, .dashboard label[for] { cursor: pointer; }
+  .dashboard .skip-link {
+    min-height: 44px;
+    font-family: inherit;
+    letter-spacing: normal;
+    text-transform: none;
+  }
+  .overview-main { padding-top: var(--s7); padding-bottom: calc(var(--s8) + env(safe-area-inset-bottom)); }
+  .overview-main h1 { font-size: var(--fs-3xl); font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
+  .overview-main h2 { font-size: var(--fs-lg); font-weight: 500; line-height: 1.4; }
+  .overview-intro { margin-top: var(--s2); color: var(--muted); font-size: var(--fs-base); }
+  .overview-status { margin-top: var(--s3); color: var(--muted); font-size: var(--fs-sm); }
+  /* Each label stays beside its value as the overview reflows. */
+  .overview-current {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--s6);
+    margin-top: var(--s5);
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r3);
+    padding: var(--s5);
+  }
+  .overview-current > div { min-width: 0; }
+  .overview-current > div + div {
+    border-left: 1px solid var(--line-strong);
+    padding-left: var(--s6);
+  }
+  .overview-current dt {
+    font-size: var(--fs-sm);
+    color: var(--muted);
+    margin-bottom: var(--s2);
+  }
+  .overview-current dd {
+    margin: 0;
+    font-size: var(--fs-body);
+    font-weight: 500;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .memory { margin-top: var(--s7); scroll-margin-top: var(--s4); }
+  .memory > h2 {
+    font-size: var(--fs-xl);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin-bottom: var(--s2);
+  }
+  .section-hint, .list-message, .operation-status {
+    font-size: var(--fs-sm);
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .section-hint { margin: var(--s2) 0 var(--s3); }
+  /* Memory sections — raised tiles with state-linked chevrons. */
+  .memory-list { display: flex; flex-direction: column; gap: var(--s4); margin-top: var(--s4); }
+  .memory-section {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r3);
+    overflow: hidden;
+    transition: border-color var(--t) var(--ease);
+  }
+  .memory-section[open] { border-color: var(--accent-line); }
+  .memory-section > summary, .connection > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    min-height: 56px;
+    padding: var(--s3) var(--s4);
+    color: var(--ink);
+    line-height: 1.4;
+    transition: background var(--t-fast) var(--ease);
+  }
+  .memory-section > summary::-webkit-details-marker,
+  .connection > summary::-webkit-details-marker { display: none; }
+  .memory-section > summary:hover, .connection > summary:hover { background: var(--surface-2); }
+  .memory-section > summary h3, .connection > summary h2 {
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--s2) var(--s3);
+    font-size: var(--fs-body);
+    font-weight: 500;
+  }
+  .memory-section[open] > summary h3, .connection[open] > summary h2 { color: var(--accent); }
+  .section-count {
+    font-family: var(--sans);
+    font-size: var(--fs-meta);
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .memory-section > summary::after, .connection > summary::after {
+    content: "";
+    flex: none;
+    margin-left: auto;
+    width: 9px;
+    height: 9px;
+    border-right: 1.5px solid var(--muted);
+    border-bottom: 1.5px solid var(--muted);
+    transform: rotate(45deg);
+    transition: transform var(--t) var(--ease), border-color var(--t) var(--ease);
+  }
+  .memory-section[open] > summary::after, .connection[open] > summary::after {
+    transform: rotate(225deg);
+    border-color: var(--accent);
+  }
+  .section-body { padding: var(--s2) var(--s4) var(--s4); min-width: 0; border-top: 1px solid var(--line); }
+  .entries { min-width: 0; }
+  .entry { border-top: 1px solid var(--line); }
+  .entry:first-of-type { border-top: none; }
+  .entry > summary, .add-fact > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: var(--s2) var(--s2);
+    font-size: var(--fs-base);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    border-radius: var(--r2);
+    transition: background var(--t-fast) var(--ease);
+  }
+  .entry > summary::marker, .add-fact > summary::marker { content: ""; }
+  .entry > summary::after, .add-fact > summary::after {
+    content: "";
+    flex: none;
+    margin-left: auto;
+    width: 7px;
+    height: 7px;
+    border-right: 1.5px solid var(--faint);
+    border-bottom: 1.5px solid var(--faint);
+    transform: rotate(45deg);
+    transition: transform var(--t-fast) var(--ease);
+  }
+  .entry[open] > summary::after, .add-fact[open] > summary::after { transform: rotate(225deg); }
+  .dashboard summary:hover, .dashboard summary:active { background: var(--surface-2); }
+  .entry-body {
+    padding: var(--s1) var(--s2) var(--s4);
+    background: var(--surface-2);
+    border-radius: var(--r2);
+    margin: 0 var(--s2) var(--s2);
+  }
+  .entry-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .entry-meta, .health-values {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: var(--s1) var(--s3);
+    font-size: var(--fs-sm);
+  }
+  .entry-meta { margin: var(--s3) 0; }
+  .entry-meta dt, .health-values dt { color: var(--muted); }
+  .entry-meta dd, .health-values dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .source-text { white-space: pre-wrap; }
+  .source-link {
+    display: block;
+    width: fit-content;
+    max-width: 100%;
+    min-height: 44px;
+    padding: var(--s2) 0;
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    overflow-wrap: anywhere;
+  }
+  .source-link:hover { background: var(--accent-wash); }
+  .entry-actions, .form-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+  .entry-actions[hidden] { display: none; }
+  .dashboard .btn {
+    min-height: 44px;
+    max-width: 100%;
+    padding: var(--s2) var(--s3);
+    font-family: inherit;
+    font-size: var(--fs-sm);
+    letter-spacing: normal;
+    text-transform: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+  }
+  .dashboard .btn:hover:not(:disabled) { border-color: var(--accent-line); }
+  .dashboard .btn:active:not(:disabled) { transform: none; }
+  .dashboard .btn--danger:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); }
+  .dashboard .field__label { font-family: inherit; font-size: var(--fs-sm); letter-spacing: normal; text-transform: none; }
+  .dashboard .input, .dashboard .select, .dashboard .textarea { min-height: 44px; font-size: var(--fs-body); }
+  .fact-form { display: grid; gap: var(--s3); }
+  .fact-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3); }
+  .add-fact { margin-top: var(--s3); border-top: 1px solid var(--line); }
+  .add-fact .fact-form { padding: var(--s2) 0; }
+  .fact-editor[hidden] { display: none; }
+  .operation-status { margin-top: var(--s2); }
+  .operation-status:empty { display: none; }
+  .is-error { color: var(--danger); }
+  .is-success { color: var(--accent); }
+  .list-message { padding: var(--s2); }
+  .retry { margin: var(--s2); }
+  /* Settings & connection — same raised tile language. */
+  .connection {
+    margin-top: var(--s7);
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r3);
+    overflow: hidden;
+  }
+  .connection > .section-body { border-top: 1px solid var(--line); }
+  .health-values { margin-bottom: var(--s3); }
+  .overview-footer { margin-top: var(--s7); color: var(--faint); font-size: var(--fs-sm); }
+  @media (max-width: 620px) {
+    .overview-shell { padding-right: var(--s4); padding-left: var(--s4); }
+    .overview-main { padding-top: var(--s5); }
+    .section-body { padding-left: var(--s2); padding-right: var(--s2); }
+    .entry-body { padding-left: var(--s2); }
+    .overview-current { grid-template-columns: minmax(0, 1fr); gap: var(--s4); padding: var(--s4); }
+    .overview-current > div + div { border-left: 0; border-top: 1px solid var(--line-strong); padding-left: 0; padding-top: var(--s4); }
+    .entry-meta, .health-values { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
+    .entry-meta dd, .health-values dd { margin-bottom: var(--s2); }
+    .fact-options { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dashboard *, .dashboard *::before, .dashboard *::after { transition: none !important; }
+  }
+</style>
+</head>
+<body class="dashboard">
+<a class="skip-link" href="#main">Skip to overview</a>
+<header class="overview-header">
+  <div class="overview-shell overview-header__inner">
+    <a class="brand" href="/" aria-label="Priya chat">Priya<span>.</span></a>
+    <nav aria-label="Return to chat"><a class="back-link" href="/">Back to chat</a></nav>
+  </div>
+</header>
+<main class="overview-shell overview-main" id="main">
+  <h1>Overview</h1>
+  <p class="overview-intro">Memory and recent activity, with details when you need them.</p>
+  <p class="overview-status" id="overviewStatus" role="status">Loading memory lists from the gateway.</p>
+  <dl class="overview-current">
+    <div><dt>Active document</dt><dd id="activeDocument">Loading documents.</dd></div>
+    <div><dt>Next reminder</dt><dd id="nextReminder">Loading reminders.</dd></div>
+  </dl>
+  <noscript><p class="list-message is-error">JavaScript is needed to load these lists and use their controls.</p></noscript>
+
+  <section class="memory" id="memory" aria-labelledby="memoryTitle">
+    <h2 id="memoryTitle">Memory</h2>
+    <p class="section-hint">Counts describe the loaded lists, not lifetime totals. Open a section, then an entry to review it.</p>
+    <div class="memory-list">
+      <details class="memory-section" id="facts">
+        <summary><h3>Facts <span class="section-count" id="factsCount">Loading</span></h3></summary>
+        <div class="section-body">
+          <p class="section-hint">Active facts returned by the gateway. Edit changes the text; Replace keeps the earlier fact as history.</p>
+          <div class="entries" id="factsList"><p class="list-message">Loading facts.</p></div>
+          <details class="add-fact" id="add">
+            <summary>Add a fact</summary>
+            <form class="fact-form" id="addForm">
+              <div class="field">
+                <label class="field__label" for="fact">Fact text</label>
+                <textarea class="textarea" id="fact" name="fact" rows="3" maxlength="300" required aria-describedby="addHint"></textarea>
+              </div>
+              <div class="fact-options">
+                <div class="field">
+                  <label class="field__label" for="cat">Category</label>
+                  <select class="select" id="cat" name="category">
+                    <option value="profile">Profile</option><option value="interest">Interest</option>
+                    <option value="study">Study</option><option value="doing">Doing</option>
+                    <option value="like">Like</option><option value="routine">Routine</option><option value="goal">Goal</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field__label" for="imp">Importance</label>
+                  <select class="select" id="imp" name="importance">
+                    <option value="0.95">0.95 (core)</option><option value="0.9">0.9</option>
+                    <option value="0.8" selected>0.8</option><option value="0.7">0.7</option><option value="0.6">0.6</option>
+                  </select>
+                </div>
+              </div>
+              <p class="section-hint" id="addHint">Up to 300 characters. You can also tell Priya a fact in chat.</p>
+              <div class="form-actions"><button class="btn" id="addBtn" type="submit">Remember fact</button></div>
+              <p class="operation-status" id="addStatus" role="status"></p>
+            </form>
+          </details>
+        </div>
+      </details>
+      <details class="memory-section" id="diary">
+        <summary><h3>Diary <span class="section-count" id="diaryCount">Loading</span></h3></summary>
+        <div class="section-body">
+          <p class="section-hint">Recent conversation entries returned by the gateway, not the full diary.</p>
+          <div class="entries" id="diaryList"><p class="list-message">Loading diary entries.</p></div>
+        </div>
+      </details>
+      <details class="memory-section" id="research">
+        <summary><h3>Research <span class="section-count" id="researchCount">Loading</span></h3></summary>
+        <div class="section-body">
+          <p class="section-hint">Recent research notes, with their saved sources. Start new research in chat.</p>
+          <div class="entries" id="researchList"><p class="list-message">Loading research notes.</p></div>
+        </div>
+      </details>
+      <details class="memory-section" id="documents">
+        <summary><h3>Documents <span class="section-count" id="documentsCount">Loading</span></h3></summary>
+        <div class="section-body">
+          <p class="section-hint">Recent documents and their saved metadata. Add documents with the + control in chat.</p>
+          <div class="entries" id="documentsList"><p class="list-message">Loading documents.</p></div>
+        </div>
+      </details>
+      <details class="memory-section" id="reminders">
+        <summary><h3>Reminders <span class="section-count" id="remindersCount">Loading</span></h3></summary>
+        <div class="section-body">
+          <p class="section-hint">Pending reminders returned by the gateway. Set new reminders in chat.</p>
+          <div class="entries" id="remindersList"><p class="list-message">Loading reminders.</p></div>
+        </div>
+      </details>
+      <details class="memory-section" id="tasks">
+        <summary><h3>Tasks <span class="section-count" id="tasksCount">Loading</span></h3></summary>
+        <div class="section-body">
+          <p class="section-hint">Planned multi-step tasks and their outcomes. Say "continue task" in WhatsApp to resume a paused one.</p>
+          <div class="entries" id="tasksList"><p class="list-message">Loading tasks.</p></div>
+        </div>
+      </details>
+      <details class="memory-section" id="strategies">
+        <summary><h3>Strategies <span class="section-count" id="strategiesCount">Loading</span></h3></summary>
+        <div class="section-body">
+          <p class="section-hint">Proven step templates Priya reuses for similar requests. Learned ones appear after verified task successes; delete any that would mislead her.</p>
+          <div class="entries" id="strategiesList"><p class="list-message">Loading strategies.</p></div>
+        </div>
+      </details>
+    </div>
+    <p class="operation-status" id="memoryStatus" role="status"></p>
+  </section>
+
+  <details class="connection" id="settings">
+    <summary><h2>Settings &amp; connection</h2></summary>
+    <div class="section-body">
+      <p class="section-hint">Read-only status from the gateway. Backend configuration is not editable here.</p>
+      <div id="healthValues"><p class="list-message">Loading connection status.</p></div>
+      <button class="btn" id="refreshHealth" type="button">Refresh connection status</button>
+      <p class="operation-status" id="healthStatus" role="status"></p>
+    </div>
+  </details>
+  <footer class="overview-footer">Conversations, research and document uploads stay in chat.</footer>
+</main>
+<script src="/app.js"></script>
+<script>
+(function () {
+  "use strict";
+  var P = window.Priya;
+  var sections = {
+    facts: { label: "Facts", path: "/api/facts", key: "facts", count: "loaded", text: "fact", empty: "No active facts returned. Add a fact below or in chat." },
+    diary: { label: "Diary", path: "/api/episodes", key: "episodes", count: "recent loaded", text: "summary", empty: "No diary entries returned. Conversation summaries appear here after chats." },
+    research: { label: "Research", path: "/api/knowledge", key: "knowledge", count: "recent loaded", text: "note", empty: "No research notes returned. Start research in chat." },
+    documents: { label: "Documents", path: "/api/documents", key: "documents", count: "recent loaded", text: "name", empty: "No documents returned. Add a document with the + control in chat." },
+    reminders: { label: "Reminders", path: "/api/reminders", key: "reminders", count: "pending loaded", text: "text", empty: "No pending reminders returned. Set a reminder in chat." },
+    tasks: { label: "Tasks", path: "/api/tasks", key: "tasks", count: "recent loaded", text: "title", empty: "No tasks recorded yet. Planned tasks appear here after action requests." },
+    strategies: { label: "Strategies", path: "/api/strategies", key: "strategies", count: "loaded", text: "trigger", empty: "No strategies returned. Proven templates appear here after tasks complete." }
+  };
+  var states = {};
+  var editorSequence = 0;
+  Object.keys(sections).forEach(function (key) { states[key] = "loading"; });
+
+  function get(id) { return document.getElementById(id); }
+  function set(id, text) { get(id).textContent = text; }
+  function has(value) { return value !== null && value !== undefined && String(value).trim() !== ""; }
+  function headline(value) {
+    var text = has(value) ? String(value).replace(/\s+/g, " ").trim() : "No text returned";
+    return text.length > 90 ? text.slice(0, 89) + "…" : text;
+  }
+  function message(node, text, kind) {
+    node.className = "operation-status" + (kind ? " is-" + kind : "");
+    node.textContent = text;
+  }
+  function errorText(err) { return err && err.message ? err.message : "The request could not be completed."; }
+  // Also catch rejected fetches in older versions of the shared helper.
+  function request(path, options) {
+    return Promise.resolve().then(function () { return P.api(path, options); }).then(function (result) {
+      if (!result || !result.ok) throw new Error(result && result.error ? String(result.error) : "The gateway did not confirm the request.");
+      return result.data;
+    });
+  }
+  function jsonOptions(method, data) {
+    return { method: method, headers: { "content-type": "application/json" }, body: JSON.stringify(data) };
+  }
+  function updateOverview() {
+    var keys = Object.keys(sections);
+    var pending = keys.filter(function (key) { return states[key] === "loading"; });
+    var failed = keys.filter(function (key) { return states[key] === "error"; });
+    var loaded = keys.length - pending.length - failed.length;
+    var text = pending.length ? "Loading lists from the gateway. " + loaded + " of " + keys.length + " loaded." : "Loaded lists are ready to review.";
+    if (failed.length) text = loaded + " of " + keys.length + " lists loaded. " + failed.map(function (key) { return sections[key].label; }).join(", ") + " unavailable; open those sections to retry.";
+    set("overviewStatus", text);
+  }
+  function button(text, label, danger) {
+    var node = P.el("button", "btn" + (danger ? " btn--danger" : ""), text);
+    node.type = "button";
+    if (label) node.setAttribute("aria-label", label);
+    return node;
+  }
+  function dateText(value) {
+    var date = new Date(value);
+    return isNaN(date.getTime()) ? String(value) : date.toLocaleString([], {
+      year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short"
+    });
+  }
+  function metadata(list, label, value, isDate) {
+    if (!has(value)) return;
+    list.appendChild(P.el("dt", null, label));
+    var item = P.el("dd");
+    if (isDate) {
+      var time = P.el("time", null, dateText(value));
+      if (!isNaN(new Date(value).getTime())) time.dateTime = new Date(value).toISOString();
+      item.appendChild(time);
+    } else item.appendChild(P.el("span", "source-text", String(value)));
+    list.appendChild(item);
+  }
+  function addSources(list, value) {
+    if (!has(value)) return;
+    list.appendChild(P.el("dt", null, "Sources"));
+    var item = P.el("dd");
+    String(value).split(/\s*\|\s*|\n/).filter(function (source) { return source.trim(); }).forEach(function (source) {
+      var raw = source.trim();
+      var url;
+      try { url = new URL(raw); } catch (err) { url = null; }
+      if (url && (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) {
+        var link = P.el("a", "source-link", raw);
+        link.href = url.href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.setAttribute("aria-label", raw + " (opens in a new tab)");
+        item.appendChild(link);
+      } else item.appendChild(P.el("p", "source-text", raw));
+    });
+    list.appendChild(item);
+  }
+  function loadSection(key) {
+    var section = sections[key];
+    var box = get(key + "List");
+    states[key] = "loading";
+    set(key + "Count", "Loading");
+    box.setAttribute("aria-busy", "true");
+    box.replaceChildren(P.el("p", "list-message", "Loading " + section.label.toLowerCase() + "."));
+    if (key === "documents") set("activeDocument", "Loading documents.");
+    if (key === "reminders") set("nextReminder", "Loading reminders.");
+    updateOverview();
+    return request(section.path).then(function (data) {
+      if (!data || !Array.isArray(data[section.key]) || data[section.key].some(function (item) {
+        return !item || !Number.isInteger(item.id) || item.id < 1;
+      })) throw new Error("The gateway returned an unexpected list response.");
+      var items = data[section.key];
+      box.replaceChildren();
+      items.forEach(function (item) { box.appendChild(entry(key, item, data)); });
+      if (!items.length) box.appendChild(P.el("p", "list-message", section.empty));
+      set(key + "Count", items.length + " " + section.count);
+      states[key] = "loaded";
+      if (key === "documents") set("activeDocument", has(data.active) ? headline(data.active) : "No active document reported.");
+      if (key === "reminders") set("nextReminder", items.length ? headline(items[0].text) : "No pending reminders returned.");
+      box.setAttribute("aria-busy", "false");
+      updateOverview();
+      return true;
+    }).catch(function (err) {
+      states[key] = "error";
+      set(key + "Count", "Unavailable");
+      box.replaceChildren(P.el("p", "list-message is-error", "Could not load " + section.label.toLowerCase() + ". " + errorText(err)));
+      var retry = button("Retry " + section.label.toLowerCase());
+      retry.classList.add("retry");
+      retry.addEventListener("click", function () { loadSection(key); });
+      box.appendChild(retry);
+      box.setAttribute("aria-busy", "false");
+      if (key === "documents") set("activeDocument", "Unavailable; documents could not be loaded.");
+      if (key === "reminders") set("nextReminder", "Unavailable; reminders could not be loaded.");
+      updateOverview();
+      return false;
+    });
+  }
+  function refreshAfterChange(key, success) {
+    message(get("memoryStatus"), success + " Refreshing the list.", "success");
+    return loadSection(key).then(function (ok) {
+      message(get("memoryStatus"), ok ? success : success + " The list could not be refreshed; open " + sections[key].label + " to retry.", ok ? "success" : "error");
+      if (ok) get(key).querySelector("summary").focus();
+      return ok;
+    });
+  }
+  function entry(key, item, data) {
+    var section = sections[key];
+    var title = headline(item[section.text]);
+    var row = P.el("details", "entry");
+    row.id = key + "-entry-" + item.id;
+    row.appendChild(P.el("summary", null, title));
+    var body = P.el("div", "entry-body");
+    var bodyText = key === "tasks" ? (has(item.result) ? "Result: " + item.result : has(item.question) ? item.question : item.title) : item[section.text];
+    body.appendChild(P.el("p", "entry-text", has(bodyText) ? String(bodyText) : "No text returned by the gateway."));    var meta = P.el("dl", "entry-meta");
+    if (key === "facts") {
+      metadata(meta, "Category", item.category);
+      metadata(meta, "Importance", item.importance);
+      metadata(meta, "Confidence", item.confidence);
+      metadata(meta, "Source", item.source);
+      metadata(meta, "Source chat", item.source_chat);
+      metadata(meta, "Created", item.created_at, true);
+      metadata(meta, "Updated", item.updated_at, true);
+    } else if (key === "diary") {
+      metadata(meta, "Kind", item.kind);
+      metadata(meta, "Source chat", item.source_chat);
+      metadata(meta, "Created", item.created_at, true);
+      metadata(meta, "Recall count", item.recall_count);
+    } else if (key === "research") {
+      metadata(meta, "Topic", item.topic);
+      metadata(meta, "Learned", item.learned_at, true);
+      addSources(meta, item.sources);
+    } else if (key === "documents") {
+      if (has(data.active) && item.name === data.active) metadata(meta, "Chat selection", "Active document name reported by the gateway");
+      metadata(meta, "Stored file", item.file);
+      var documentMeta = item.metadata && typeof item.metadata === "object" ? item.metadata : item;
+      metadata(meta, "Chunks indexed", item.chunks);
+      metadata(meta, "Total chunks", documentMeta.totalChunks == null ? item.chunks : documentMeta.totalChunks);
+      metadata(meta, "Conversion", documentMeta.conversionStatus);
+      if (documentMeta.ocr === true) metadata(meta, "Vision OCR", "Unverified; check against the original document");
+      if (Array.isArray(documentMeta.warnings)) {
+        documentMeta.warnings.filter(function (warning) { return typeof warning === "string"; }).forEach(function (warning) {
+          var notice = P.el("p", "section-hint");
+          notice.textContent = "Warning: " + warning;
+          body.appendChild(notice);
+        });
+      }
+      metadata(meta, "Created", item.created_at, true);
+    } else if (key === "reminders") metadata(meta, "Due", item.due_at, true);
+    else if (key === "tasks") {
+      metadata(meta, "Status", item.status);
+      metadata(meta, "Steps executed", item.step_index);
+      if (Array.isArray(item.plan) && item.plan.length) metadata(meta, "Plan", item.plan.map(function (step, index) { return (index + 1) + ". " + step; }).join("\n"));
+      metadata(meta, "Created", item.created_at, true);
+      metadata(meta, "Updated", item.updated_at, true);
+      if (has(item.error)) metadata(meta, "Note", item.error);
+    } else if (key === "strategies") {
+      metadata(meta, "Source", item.source);
+      metadata(meta, "Category", item.category);
+      metadata(meta, "Proven successes", item.success_count);
+      metadata(meta, "Failures", item.fail_count);
+      metadata(meta, "Last used", item.last_used_at, true);
+      metadata(meta, "Template", item.body);
+    }
+    body.appendChild(meta);
+    var actions = P.el("div", "entry-actions");
+    var status = P.el("p", "operation-status");
+    status.setAttribute("role", "status");
+    if (key === "facts") {
+      var editor = P.el("div", "fact-editor");
+      editor.id = "fact-editor-" + item.id;
+      editor.hidden = true;
+      [false, true].forEach(function (replace) {
+        var edit = button(replace ? "Replace" : "Edit", (replace ? "Replace fact: " : "Edit fact: ") + title);
+        edit.setAttribute("aria-controls", editor.id);
+        edit.addEventListener("click", function () { editFact(item, replace, editor, actions, status, edit); });
+        actions.appendChild(edit);
+      });
+      body.appendChild(editor);
+    }
+    if (key !== "tasks") {
+      var remove = button(key === "reminders" ? "Cancel reminder" : "Delete", (key === "reminders" ? "Cancel reminder: " : "Delete " + section.label.toLowerCase() + " entry: ") + title, true);
+      remove.addEventListener("click", function () {
+        var prompt = key === "reminders" ? "Cancel this reminder?" : key === "documents" ? "Delete this document and all its chunks?" : key === "strategies" ? "Delete this strategy template? Priya will no longer use it." : "Permanently delete this " + (key === "facts" ? "fact" : key === "diary" ? "diary entry" : "research note") + "?";
+        if (!window.confirm(prompt + "\n\n" + title)) return;
+        var controls = Array.prototype.slice.call(actions.querySelectorAll("button"));
+        controls.forEach(function (control) { control.disabled = true; });
+        message(status, key === "reminders" ? "Cancelling reminder." : "Deleting entry.");
+        request(section.path + "/" + encodeURIComponent(item.id), { method: "DELETE" }).then(function (result) {
+          if (!result || result.deleted !== true) throw new Error("The gateway did not confirm deletion. The entry may no longer exist; reload this page to check.");
+          return refreshAfterChange(key, key === "reminders" ? "Reminder cancelled." : key === "documents" ? "Document and chunks deleted." : "Entry deleted.");
+        }).catch(function (err) {
+          message(status, "Could not confirm the change. " + errorText(err), "error");
+        }).finally(function () { controls.forEach(function (control) { control.disabled = false; }); });
+      });
+      actions.appendChild(remove);
+    }
+    body.appendChild(actions);
+    body.appendChild(status);
+    row.appendChild(body);
+    return row;
+  }
+  function editFact(item, replace, editor, actions, status, trigger) {
+    editor.replaceChildren();
+    editor.hidden = false;
+    actions.hidden = true;
+    message(status, "");
+    var form = P.el("form", "fact-form");
+    var field = P.el("div", "field");
+    var inputId = "fact-text-" + (++editorSequence);
+    var label = P.el("label", "field__label", replace ? "Replacement fact" : "Fact text");
+    label.htmlFor = inputId;
+    var input = P.el("textarea", "textarea");
+    input.id = inputId;
+    input.name = "fact";
+    input.rows = 3;
+    input.maxLength = 300;
+    input.required = true;
+    input.value = replace ? "" : String(item.fact || "");
+    field.appendChild(label);
+    field.appendChild(input);
+    form.appendChild(field);
+    var hint = P.el("p", "section-hint", replace ? "The earlier fact stays as superseded history. Up to 300 characters." : "This updates the existing fact in place. Up to 300 characters.");
+    hint.id = inputId + "-hint";
+    input.setAttribute("aria-describedby", hint.id);
+    form.appendChild(hint);
+    var buttons = P.el("div", "form-actions");
+    var save = button(replace ? "Replace fact" : "Save fact");
+    save.type = "submit";
+    var cancel = button("Cancel", "Cancel fact editing");
+    buttons.appendChild(save);
+    buttons.appendChild(cancel);
+    form.appendChild(buttons);
+    var feedback = P.el("p", "operation-status");
+    feedback.setAttribute("role", "status");
+    form.appendChild(feedback);
+    editor.appendChild(form);
+    input.focus();
+    function close() {
+      editor.hidden = true;
+      editor.replaceChildren();
+      actions.hidden = false;
+      trigger.focus();
+    }
+    cancel.addEventListener("click", close);
+    form.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && !save.disabled) { event.preventDefault(); close(); }
+    });
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (save.disabled) return;
+      var text = input.value.trim();
+      if (!text) { message(feedback, "Enter fact text before saving.", "error"); input.focus(); return; }
+      save.disabled = true;
+      cancel.disabled = true;
+      input.readOnly = true;
+      form.setAttribute("aria-busy", "true");
+      message(feedback, replace ? "Replacing fact." : "Saving fact.");
+      request("/api/facts/" + encodeURIComponent(item.id) + (replace ? "/supersede" : ""), jsonOptions(replace ? "POST" : "PUT", { fact: text })).then(function (result) {
+        if (!result || (replace ? !result.replacement || !result.replacement.id : result.id !== item.id)) throw new Error("The gateway response did not confirm the saved fact. Reload this page to check before trying again.");
+        close();
+        return refreshAfterChange("facts", replace ? "Fact replaced; earlier text kept as history." : "Fact updated.");
+      }).catch(function (err) {
+        message(feedback, "Could not confirm the saved fact. " + errorText(err), "error");
+      }).finally(function () {
+        save.disabled = false;
+        cancel.disabled = false;
+        input.readOnly = false;
+        form.setAttribute("aria-busy", "false");
+      });
+    });
+  }
+  get("addForm").addEventListener("submit", function (event) {
+    event.preventDefault();
+    var form = get("addForm");
+    var save = get("addBtn");
+    if (save.disabled) return;
+    var text = get("fact").value.trim();
+    if (!text) { message(get("addStatus"), "Enter a fact before saving.", "error"); get("fact").focus(); return; }
+    var data = { fact: text, category: get("cat").value, importance: parseFloat(get("imp").value) };
+    var controls = Array.prototype.slice.call(form.querySelectorAll("textarea, select, button"));
+    controls.forEach(function (control) { control.disabled = true; });
+    form.setAttribute("aria-busy", "true");
+    message(get("addStatus"), "Saving fact.");
+    request("/api/facts", jsonOptions("POST", data)).then(function (result) {
+      if (!result || !result.id || result.fact !== text) throw new Error("The gateway response did not confirm the saved fact. Reload this page to check before trying again.");
+      get("fact").value = "";
+      message(get("addStatus"), "Fact remembered.", "success");
+      return refreshAfterChange("facts", "Fact remembered.");
+    }).catch(function (err) {
+      message(get("addStatus"), "Could not confirm the saved fact. " + errorText(err), "error");
+    }).finally(function () {
+      controls.forEach(function (control) { control.disabled = false; });
+      form.setAttribute("aria-busy", "false");
+    });
+  });
+  function serviceStatus(value) {
+    if (value === "up") return "Responding";
+    if (value === "down") return "Not responding";
+    if (typeof value === "string" && /^http \d{3}$/.test(value)) return value;
+    return "Not reported";
+  }
+  function loadHealth() {
+    var refresh = get("refreshHealth");
+    var box = get("healthValues");
+    refresh.disabled = true;
+    box.setAttribute("aria-busy", "true");
+    box.replaceChildren(P.el("p", "list-message", "Loading connection status."));
+    message(get("healthStatus"), "");
+    return request("/api/health").then(function (health) {
+      if (!health || health.ok !== true) throw new Error("The gateway returned an unexpected health response.");
+      var values = P.el("dl", "health-values");
+      metadata(values, "Gateway", "Responding");
+      metadata(values, "Model", typeof health.model === "string" && health.model.trim() ? P.shortModel(health.model) : "Not reported");
+      metadata(values, "Model service", serviceStatus(health.ollama));
+      metadata(values, "Voice service", serviceStatus(health.voice));
+      metadata(values, "Gateway port", Number.isInteger(health.port) && health.port > 0 && health.port <= 65535 ? health.port : "Not reported");
+      box.replaceChildren(values);
+      message(get("healthStatus"), "Status checked " + dateText(new Date().toISOString()) + ". Service responses do not verify that a model is loaded.");
+    }).catch(function (err) {
+      box.replaceChildren(P.el("p", "list-message is-error", "Connection status unavailable. " + errorText(err)));
+      message(get("healthStatus"), "Use Refresh connection status to try again.", "error");
+    }).finally(function () {
+      refresh.disabled = false;
+      box.setAttribute("aria-busy", "false");
+    });
+  }
+  get("refreshHealth").addEventListener("click", loadHealth);
+  function openHash() {
+    var id;
+    try { id = decodeURIComponent(location.hash.slice(1)); } catch (err) { return; }
+    if (id === "knowledge") id = "research";
+    var target = id ? get(id) : null;
+    if (!target) return;
+    var current = target;
+    while (current && current !== document.body) {
+      if (current.tagName === "DETAILS") current.open = true;
+      current = current.parentElement;
+    }
+    target.scrollIntoView({ block: "start", behavior: "auto" });
+  }
+  window.addEventListener("hashchange", openHash);
+  openHash();
+  Promise.all(Object.keys(sections).map(loadSection)).then(openHash);
+  loadHealth();
+})();
+</script>
+</body>
+</html>

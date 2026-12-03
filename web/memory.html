@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Priya · Dashboard</title>
+<link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+<p>Memory now lives in the <a href="/dashboard#memory">dashboard</a>.</p>
+<script>
+// Compatibility for old links: retain the memory-section fragment if present.
+location.replace("/dashboard" + (location.hash || "#memory"));
+</script>
+</body>
+</html>

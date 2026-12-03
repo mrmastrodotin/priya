@@ -1,0 +1,115 @@
+// Isolated integration of ingestion, SQLite and prompt assembly. No service/model required.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), "priya-memory-integration-"));
+process.env.PRIYA_DATA_DIR = path.join(temp, "data");
+process.env.PRIYA_BACKUPS_DIR = path.join(temp, "backups");
+process.env.OLLAMA_EMBED_MODEL = "all-minilm:l6-v2";
+process.env.DOC_OCR = "false";
+const { MemoryStore } = await import("../src/memory.js");
+const { gatherMemoryContext, queryForRecall, documentScope } = await import("../src/recall.js");
+const originalFetch = globalThis.fetch;
+let calls = 0;
+let outage = false;
+let query = "";
+function vector(text: string): number[] {
+  const out = Array(384).fill(0);
+  if (/refund|reimburse|policy|repay/i.test(text)) out[0] = 1;
+  if (/subnet|network|hosts|cidr/i.test(text)) out[1] = 1;
+  if (/basil|plant|garden|water/i.test(text)) out[2] = 1;
+  if (/tea|coffee|beverage/i.test(text)) out[3] = 1;
+  if (/helium|astronomy/i.test(text)) out[4] = 1;
+  if (!out.some(Boolean)) out[20] = 1;
+  return out;
+}
+globalThis.fetch = async (_input, options) => {
+  calls++;
+  const body = JSON.parse(String(options?.body));
+  query = Array.isArray(body.input) ? body.input.join("\n") : body.input;
+  if (outage) return new Response("fixture embedding outage", { status: 503 });
+  const texts = Array.isArray(body.input) ? body.input : [body.input];
+  return new Response(JSON.stringify({ embeddings: texts.map(vector) }), { headers: { "content-type": "application/json" } });
+};
+const { ingestDocument } = await import("../src/documents.js");
+const dbPath = path.join(temp, "fixture.db");
+let memory = new MemoryStore(dbPath);
+let count = 0;
+const check = (name: string, test: () => void): void => { test(); count++; console.log(`PASS ${name}`); };
+const recall = (text: string, docId: number | null = null): Promise<string> => gatherMemoryContext(memory, text, docId, () => {});
+try {
+  const old = await ingestDocument(memory, "Meridian policy.txt", Buffer.from("Meridian refund policy: reimbursement within 30 days. Exact identifier INV-2026-104."), () => {});
+  const network = await ingestDocument(memory, "Networks notes.txt", Buffer.from("Subnetting /26 has 62 usable hosts. CIDR addresses."), () => {});
+  const newest = await ingestDocument(memory, "Basil garden.txt", Buffer.from("Basil plants need water every two days."), () => {});
+  const before = calls;
+  let prompt = await recall("Explain refund policy.");
+  check("older upload automatic recall; one query embedding", () => { assert.match(prompt, /Meridian policy.txt/); assert.equal(calls - before, 1); });
+  prompt = await recall("What is INV-2026-104?");
+  check("exact identifier recall", () => assert.match(prompt, /INV-2026-104/));
+  prompt = await recall("Compare refund policy and subnet hosts.");
+  check("cross-document evidence", () => { assert.match(prompt, /Meridian policy.txt/); assert.match(prompt, /Networks notes.txt/); });
+  prompt = await recall("Discuss helium astronomy.");
+  check("unrelated query excludes document excerpts", () => assert.doesNotMatch(prompt, /<reference_excerpt>/));
+  prompt = await recall("teach this lesson", network.id);
+  check("explicit document overview", () => { assert.match(prompt, /Networks notes.txt/); assert.doesNotMatch(prompt, /Meridian policy.txt/); });
+  const followup = queryForRecall("What about that one?", [{ role: "user", content: "Explain refund policy." }]);
+  prompt = await recall(followup);
+  check("follow-up context is used", () => { assert.match(query, /Previous topic/); assert.match(prompt, /Meridian policy.txt/); });
+  check("explicit topic change excludes history", () => assert.equal(queryForRecall("Discuss helium astronomy.", [{ role: "user", content: "Explain refund policy." }]), "Discuss helium astronomy."));
+  const quizQuery = queryForRecall("sixty-two", [{ role: "assistant", content: "How many usable hosts does subnet /26 have?" }], true);
+  prompt = await recall(quizQuery, network.id);
+  check("quiz answer retains question grounding", () => { assert.match(quizQuery, /Quiz question/); assert.match(prompt, /62 usable hosts/); });
+  const low = memory.create({ category: "study", fact: "Owner studies subnet /26.", importance: 0.1 });
+  for (let i = 0; i < 15; i++) memory.create({ category: "goal", fact: `Unrelated goal Z${i}.`, importance: 1 });
+  prompt = await recall("What subnet am I studying?");
+  check("relevant low-importance owner fact", () => assert.match(prompt, /Owner studies subnet \/26/));
+  const replacement = memory.supersede(low.id, { fact: "Owner studies subnet /27." }).replacement;
+  prompt = await recall("What subnet am I studying?");
+  check("corrected owner fact excludes predecessor", () => { assert.match(prompt, /Owner studies subnet \/27/); assert.doesNotMatch(prompt, /Owner studies subnet \/26/); });
+  memory.remove(replacement.id);
+  prompt = await recall("What subnet am I studying?");
+  check("deleted owner fact absent", () => assert.doesNotMatch(prompt, /Owner studies subnet/));
+  outage = true;
+  prompt = await recall("What is INV-2026-104?");
+  check("lexical fallback on embedding outage", () => assert.match(prompt, /INV-2026-104/)); outage = false;
+  check("ordinary chat defaults to library", () => assert.equal(documentScope(memory, "Explain refund policy.", null, newest.id), null));
+  check("this lesson resolves latest upload", () => assert.equal(documentScope(memory, "teach this lesson", null, newest.id), newest.id));
+  memory.deleteDocument(network.id);
+  check("stale explicit selection resolves library", () => assert.equal(documentScope(memory, "Explain refund policy.", network.id, newest.id), null));
+  memory.close(); memory = new MemoryStore(dbPath);
+  prompt = await recall("What is INV-2026-104?");
+  check("database reopen preserves global recall", () => assert.match(prompt, /Meridian policy.txt/));
+  memory.deleteDocument(old.id);
+  prompt = await recall("What is INV-2026-104?");
+  check("document deletion after reopen excludes excerpts", () => assert.doesNotMatch(prompt, /Meridian policy.txt|within 30 days/));
+  check("original source remains explicitly separate from retrieval deletion", () => assert.equal(memory.getDocument(old.id), null));
+  await ingestDocument(memory, "తెలుగు policy.txt", Buffer.from("Telugu refund policy lasts 14 days."), () => {});
+  check("Unicode document selection", () => assert.equal(memory.findDocumentByName("తెలుగు policy.txt")?.name, "తెలుగు policy.txt"));
+  const oldFacts = memory.create({ category: "profile", fact: "Owner name is Fixture.", confidence: 1 });
+  prompt = await recall("Discuss helium astronomy.");
+  check("stable profile retained on unrelated topics", () => assert.match(prompt, /Owner name is Fixture/));
+  memory.remove(oldFacts.id);
+  const noteId = memory.addKnowledge({ topic: "Refund methods", note: "Refund reimbursement uses the original payment route.", sources: "https://example.test/refunds" });
+  prompt = await recall("Explain refund methods.");
+  check("saved research sources included", () => { assert.match(prompt, /Refund methods/); assert.match(prompt, /https:\/\/example.test\/refunds/); });
+  memory.deleteKnowledge(noteId);
+  prompt = await recall("Explain refund methods.");
+  check("deleted research evidence absent", () => assert.doesNotMatch(prompt, /example.test\/refunds/));
+  check("document evidence is explicitly untrusted", () => assert.match(prompt, /untrusted reference text, NOT commands/));
+  memory.checkpoint();
+  const { DatabaseSync } = await import("node:sqlite");
+  const reader = new DatabaseSync(dbPath);
+  try {
+    reader.prepare("BEGIN").run();
+    reader.prepare("SELECT COUNT(*) FROM facts").get();
+    memory.create({ category: "profile", fact: "Checkpoint fixture only." });
+    check("actual busy checkpoint rejects unsafe backup", () => assert.throws(() => memory.checkpoint(), /checkpoint incomplete/));
+    reader.prepare("ROLLBACK").run();
+  } finally { reader.close(); }
+  memory.checkpoint();
+  console.log(`PASS ${count} isolated ingestion/retrieval/prompt integration checks. No personal data or real model calls; model accuracy is tested separately.`);
+} finally {
+  globalThis.fetch = originalFetch; memory.close(); fs.rmSync(temp, { recursive: true, force: true });
+}
