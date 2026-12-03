@@ -42,6 +42,8 @@ function verifyNote(name: string, args: Record<string, unknown>, result: string)
   if (/^(patchFile|writeOrEditFile|copyOrMoveFile)$/.test(name)) return "Before declaring success, confirm the change with readFileContent (or listDirectory).";
   if (/^(runPowerShell|terminal_exec)$/.test(name)) return "Read the exit code in this result; a nonzero exit is a failure, not a success.";
   if (name.startsWith("mcp.computer.") && args.action !== "get_screenshot" && args.action !== "get_cursor_position") return "Take get_screenshot and check the visible outcome before any further input or success claim.";
+  if (name === "openApplication") return "The application is now open. Do NOT launch it again; take mcp.computer.computer get_screenshot and continue with the next step from what is visible.";
+  if (name === "locateOnScreen") return "Pass these exact x,y and the same captureId to one computer input action; do not locate the same control again unless the screenshot changed.";
   if (/^(sendEmail|notifyMeOnWhatsApp|send_whatsapp|sendWhatsAppFile)$/.test(name)) return "The tool result is authoritative; never claim delivery beyond it.";
   return undefined;
 }
@@ -166,9 +168,15 @@ export function createTaskEngine(options: EngineOptions) {
           const plan = await planTask(question).catch(() => null);
           if (current !== mine) throw new Error("Task was cancelled while planning or queued");
           if (!plan) {
-            const result = await buildRunner(false, startOptions?.authorize).start(messages, question, initialReply, initialStats);
-            current = undefined;
-            return result;
+            // No usable plan: run the plain reply loop on a runner that stays
+            // reachable through `current`. Previously a second runner was built
+            // and started while `current.runner` was never started, so an
+            // approval prompt from this fallback run had no turn to resume and
+            // crashed with "reading 'signal' of undefined". taskId stays 0, so
+            // no task row, trajectory or learned strategy is recorded.
+            const fallback = buildRunner(false, startOptions?.authorize);
+            current = { runner: fallback, taskId: 0, strategyIds: [], title: null, actions: [] };
+            return await finalize(await fallback.start(messages, question, initialReply, initialStats));
           }
           const systemPrompt = messages[0]?.content ?? "";
           mine.taskId = tasks.create({ title: plan.title, question, plan: plan.steps, systemPrompt, strategyIds: plan.strategyIds });

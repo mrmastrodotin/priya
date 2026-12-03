@@ -173,6 +173,9 @@ export const config = {
   fileBackupsDir: path.resolve(dataRoot, "file_backups"),
   whatsappEnabled: (env.WHATSAPP_ENABLED ?? "true") === "true",
   toolTimeoutMs: positiveInteger("TOOL_TIMEOUT_MS", 60_000),
+  // How long a browser approval card stays actionable. Long enough for the owner
+  // to read a full frozen preview before deciding; still bounded.
+  osApprovalTtlMs: positiveInteger("OS_APPROVAL_TTL_MS", 600_000),
   terminalTimeoutMs: positiveInteger("TERMINAL_TIMEOUT_MS", 30_000),
   computerArtifactsDir: path.resolve(dataRoot, "computer-artifacts"),
   gmailEnabled: (env.GMAIL_ENABLED ?? "false") === "true",

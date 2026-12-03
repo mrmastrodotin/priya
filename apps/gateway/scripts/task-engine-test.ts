@@ -149,6 +149,31 @@ try {
   assert.equal(secondResult.reply, "Second task finished.");
   engine2.clear();
 
+  // Regression: when the planner returns nothing usable and the plain loop
+  // raises an approval, the runner must stay reachable so the approval can
+  // resume. This used to crash with "reading 'signal' of undefined".
+  {
+    let invalidPlanner = false;
+    const failingPlanner: typeof streamChat = async (_messages, handlers, opts) => {
+      if (opts?.format) { handlers.onDelta("not valid json"); return stats; }
+      handlers.onDelta(script.shift() ?? "Plain fixture reply.");
+      return stats;
+    };
+    const engine3 = createTaskEngine({ memory, tasks: new TaskStore(":memory:"), channel: "browser", log: () => {},
+      chat: failingPlanner, embed, maxComputerSteps: 3 });
+    invalidPlanner = true;
+    script = ['[TOOL: notifyMeOnWhatsApp {"text":"fixture"}]'];
+    const offered = await engine3.start([{ role: "user", content: "notify me about the build" }], "notify me about the build");
+    assert.ok(offered.pending, "the fallback loop can still raise an approval");
+    assert.ok(engine3.turn, "the pending turn is reachable for resuming");
+    script = ["Approved and finished."];
+    const resumed = await engine3.resume("sent");
+    assert.equal(resumed.reply, "Approved and finished.");
+    assert.equal(engine3.turn, undefined, "the fallback task is closed when it finishes");
+    engine3.clear();
+    void invalidPlanner;
+  }
+
   engine.clear();
   const busy = engine.start([{ role: "user", content: "fix build" }], "fix build");
   await assert.rejects(engine.start([{ role: "user", content: "other" }], "other"), /active/);

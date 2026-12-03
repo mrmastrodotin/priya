@@ -111,5 +111,23 @@ await assert.rejects(locateControl({ data: "Zml4dHVyZQ==", mimeType: "image/png"
   assert.ok(sizes.every((size) => size <= 14336), `every prompt stays inside the budget (${sizes.join(", ")})`);
 }
 
+// A repeated identical successful call must not loop forever. Live runs showed
+// a model re-launching an app it had already opened.
+{
+  let launches = 0;
+  registerTool({ name: "openApplication", description: "fixture launcher", argsSchema: "{}",
+    run: async () => { launches++; return "Launched Notepad."; } });
+  const repeatChat: typeof streamChat = async (_messages, handlers) => {
+    // The model keeps insisting on the same action.
+    handlers.onDelta('[TOOL: openApplication {"appOrUrl":"Notepad"}]');
+    return { loadMs: 0, promptTokens: 0, evalTokens: 1, evalTps: 1, firstTokenMs: 1, totalMs: 1 };
+  };
+  const repeatRunner = createTurnRunner({ chat: repeatChat, maxSteps: 12 });
+  const question = "open notepad and type something";
+  const repeatResult = await repeatRunner.start([{ role: "system", content: "sys" }, { role: "user", content: question }], question);
+  assert.equal(launches, 1, "the action runs once, not repeatedly");
+  assert.match(repeatResult.reply, /repeating|already completed/i, "it stops with an honest explanation");
+}
+
 clearTools();
-console.log("PASS resumable task, screenshot-first, retained step budget, YES/NO/expiry and local vision routing (fixtures only)");
+console.log("PASS resumable task, screenshot-first, retained step budget, YES/NO/expiry, local vision routing and repeat-action loop guard (fixtures only)");

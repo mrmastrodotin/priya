@@ -20,7 +20,7 @@ interface RunnerOptions {
 }
 export function createTurnRunner(options: RunnerOptions = {}) {
   const chat = options.chat ?? streamChat;
-  let task: { messages: ChatMessage[]; question: string; steps: number; turn: ToolTurn; controller: AbortController; errors: number; pending?: { tool: string; args?: Record<string, unknown>; action: PreparedToolAction } } | undefined;
+  let task: { messages: ChatMessage[]; question: string; steps: number; turn: ToolTurn; controller: AbortController; errors: number; pending?: { tool: string; args?: Record<string, unknown>; action: PreparedToolAction }; lastApprovedSignature?: string } | undefined;
   let initial: { reply: string; stats?: ChatStats } | undefined;
   const clear = () => { initial = undefined; task?.controller.abort(new Error("Turn cancelled")); task?.pending?.action.release?.(); task = undefined; };
   const context = (active: NonNullable<typeof task>): ToolExecutionContext => ({ signal: active.controller.signal, turn: active.turn });
@@ -65,6 +65,12 @@ export function createTurnRunner(options: RunnerOptions = {}) {
   const drive = async (): Promise<TurnResult> => {
     const active = task; if (!active) throw new Error("No active task");
     let stats: ChatStats | undefined;
+    // A repeated identical successful call is a loop, not progress. Live runs
+    // showed a model re-launching an app it had already opened; prompting alone
+    // did not stop it, so identical repeats are refused deterministically.
+    const succeeded = new Set<string>();
+    let duplicateRepeats = 0;
+    let duplicateApprovals = 0;
     while (task === active && !active.controller.signal.aborted) {
       let reply = "";
       if (initial) { reply = initial.reply; stats = initial.stats; initial = undefined; }
@@ -88,13 +94,41 @@ export function createTurnRunner(options: RunnerOptions = {}) {
         continue;
       }
       if (toolNeedsConfirmation(call.name, call.args)) {
+        const approvedSignature = `${call.name}:${JSON.stringify(call.args)}`;
+        // Re-requesting approval for an action that already completed is the
+        // same loop seen with app launching, just through the approval path.
+        if (approvedSignature === active.lastApprovedSignature) {
+          duplicateApprovals++;
+          if (duplicateApprovals > 1) {
+            clear();
+            return { reply: `I stopped: I tried to repeat an action you already approved and that already succeeded (${call.name}). Nothing further was executed.`, stats };
+          }
+          append(active, `[refused repeat of ${call.name}]`, "That exact action was already approved and completed. Do not request it again; continue with the next step or finish.",
+            "This action is done. The next response must not repeat it.");
+          continue;
+        }
         const action = await prepareTool(call.name, call.args, context(active));
         if (task !== active || active.controller.signal.aborted) { action.release?.(); throw new Error("Turn cancelled"); }
         if (action.preview.startsWith("ERROR:")) { clear(); return { reply: action.preview, stats }; }
         active.pending = { tool: call.name, args: call.args, action };
+        active.lastApprovedSignature = approvedSignature;
         return { reply: "Approval required. Nothing executed yet.", stats, pending: active.pending };
       }
+      const signature = `${call.name}:${JSON.stringify(call.args)}`;
+      // Check BEFORE executing: a duplicate must never run a second time.
+      if (!computer && succeeded.has(signature)) {
+        duplicateRepeats++;
+        // Give the model one honest chance to notice, then stop rather than loop.
+        if (duplicateRepeats > 1) {
+          clear();
+          return { reply: `I stopped: I kept repeating the same completed action (${call.name}) instead of moving to the next step. Nothing further was executed.`, stats };
+        }
+        append(active, reply, "[not executed: repeat]", "This exact action already succeeded earlier in this task. Do NOT run it again; continue with the next step or finish.");
+        active.errors = 0;
+        continue;
+      }
       const result = await runTool(call.name, call.args, context(active));
+      if (!result.startsWith("ERROR:")) succeeded.add(signature);
       append(active, reply, result, options.verify?.(call.name, call.args, result));
       active.errors = result.startsWith("ERROR:") ? active.errors + 1 : 0;
       await options.onResult?.({ name: call.name, args: call.args, result, steps: active.steps });
@@ -120,7 +154,7 @@ export function createTurnRunner(options: RunnerOptions = {}) {
     async resume(result: string): Promise<TurnResult> {
       if (!task?.pending) throw new Error("No pending task to resume");
       const active = task; const pending = active.pending!; active.pending = undefined;
-      append(active, `Approved tool: ${pending.tool}`, result, options.verify?.(pending.tool, {}, result));
+      append(active, `Approved tool: ${pending.tool}`, result, options.verify?.(pending.tool, pending.args ?? {}, result));
       active.errors = result.startsWith("ERROR:") ? active.errors + 1 : 0;
       await options.onResult?.({ name: pending.tool, args: pending.args ?? {}, result, steps: active.steps });
       // Under tolerance a failed approval continues with one bounded re-plan; past it, drive stops honestly.

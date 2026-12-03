@@ -614,7 +614,7 @@ wss.on("connection", (ws) => {
   // Desktop/file approvals in this window. WhatsApp stays the lane when it is
   // paired, because it reaches the owner away from the keyboard; otherwise the
   // owner can approve right here instead of being unable to act at all.
-  const localApprovals = createBrowserApprovals({ send: (event) => deliver(ws, event) });
+  const localApprovals = createBrowserApprovals({ send: (event) => deliver(ws, event), ttlMs: config.osApprovalTtlMs });
   let taskQuestionForApproval = "";
   const offerResult = async (result: TurnResult): Promise<string> => {
     if (!result.pending) {
