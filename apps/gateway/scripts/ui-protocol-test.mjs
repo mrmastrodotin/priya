@@ -39,6 +39,10 @@ const context = vm.createContext({
   }, lastDocId: null, lastDocName: "", skillsPromptBlock() { return ""; }, getSkill() { return null; },
   documentScope() { return null; },
   toolHint() { return ""; }, parseToolCall() { return null; },
+  // Cloud escalation is owner-named only; this fixture keeps it off so chat stays local.
+  wantsEscalation() { return false; }, stripEscalationTrigger(text) { return text; },
+  escalationStatus() { return { configured: false, enabled: false, model: "", endpointHost: null }; },
+  async escalateToCloud() { return { ok: false, text: "", reason: "disabled in fixture" }; },
   async buildMessages(_session, text) { return [{ role: "user", content: text }]; },
   async streamChat(_messages, callbacks, opts) {
     if (modelGate) await modelGate;

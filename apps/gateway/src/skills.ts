@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { config, root } from "./config.js";
 import { streamChat } from "./ollama.js";
+import { readExternalSkills } from "./skillsExternal.js";
 
 export interface Skill {
   name: string;
@@ -35,15 +36,21 @@ function parseSkillFile(file: string, raw: string): Skill {
 }
 
 export function listSkills(): Skill[] {
+  const owned: Skill[] = [];
   try {
-    return fs
+    owned.push(...fs
       .readdirSync(skillsDir())
       .filter((f) => f.endsWith(".md"))
-      .map((f) => parseSkillFile(`${skillsDir()}/${f}`, fs.readFileSync(`${skillsDir()}/${f}`, "utf8")))
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .map((f) => parseSkillFile(`${skillsDir()}/${f}`, fs.readFileSync(`${skillsDir()}/${f}`, "utf8"))));
   } catch {
-    return [];
+    /* no local skills yet */
   }
+  // Skills installed with the standard `npx skills` CLI are reference-only.
+  const imported: Skill[] = readExternalSkills().map((skill) => ({ ...skill, file: `installed skill: ${skill.name}` }));
+  // A local skill with the same name wins: the owner's copy is authoritative.
+  const seen = new Set(owned.map((skill) => skill.name.toLowerCase()));
+  return [...owned, ...imported.filter((skill) => !seen.has(skill.name.toLowerCase()))]
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function getSkill(name: string): Skill | null {

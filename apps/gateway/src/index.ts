@@ -18,6 +18,7 @@ import { seedStrategies } from "./agent/seed.js";
 import type { TurnResult } from "./agent/turn.js";
 import { describeLocalImage } from "./agent/vision.js";
 import { createSelfApprovals } from "./tools/approvals.js";
+import { wantsEscalation, stripEscalationTrigger, escalateToCloud, escalationStatus } from "./cloudEscalation.js";
 import { healthMessage } from "./runtime/health.js";
 import { createLifecycle } from "./runtime/lifecycle.js";
 import { ActionConfirmations } from "./confirmations.js";
@@ -1165,6 +1166,33 @@ wss.on("connection", (ws) => {
       const docId = documentScope(memory, text, activeDocId, lastDocId);
       const messages = await buildMessages(session, text, quizActive, quizEnding, activeSkill ?? undefined, docId);
       messages[messages.length - 1].content = llmText;
+
+      // Owner-named cloud escalation: one exchange, explicit, disclosed. The
+      // local model is the brain; this never runs automatically and never
+      // becomes a silent fallback.
+      if (wantsEscalation(text)) {
+        const question = stripEscalationTrigger(text);
+        const status = escalationStatus();
+        if (!status.enabled || !status.configured) {
+          reply = `Cloud escalation is not set up, so I answered locally instead.\n\n${status.enabled ? "It is enabled but the endpoint or key is missing." : "Set CLOUD_ESCALATION_ENABLED=true with CLOUD_ESCALATION_URL and CLOUD_ESCALATION_KEY to use it."}`;
+          send(ws, { type: "done", reply });
+          session.push("user", text); session.push("assistant", reply);
+          return;
+        }
+        send(ws, { type: "info", message: `Escalating this one exchange to ${status.model} at ${status.endpointHost}. Your request text is sent; memory, documents and screenshots are not.` });
+        const escalated = await escalateToCloud({ prompt: question });
+        if (escalated.ok) {
+          reply = escalated.text;
+          session.push("user", text); session.push("assistant", reply);
+          send(ws, { type: "done", reply });
+          return;
+        }
+        reply = `Cloud escalation did not complete: ${escalated.reason}`;
+        send(ws, { type: "done", reply });
+        session.push("user", text); session.push("assistant", reply);
+        return;
+      }
+
       let stats = await streamChat(messages, {
         onFirstToken: () => send(ws, { type: "first-token" }),
         onDelta: (t) => {

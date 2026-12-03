@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--model", choices=["moondream", "minicpm-v4.6:1b"], required=True)
+parser.add_argument("--model", required=True)
 parser.add_argument("--output", required=True)
 args = parser.parse_args()
 bridge = Path(__file__).resolve().with_name("convert_document.py")

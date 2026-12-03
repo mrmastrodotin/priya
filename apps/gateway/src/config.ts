@@ -130,7 +130,15 @@ export const config = {
   searchTimeoutMs: Number(env.SEARCH_TIMEOUT_MS ?? 15_000),
   // Vision OCR can invent text; uploads report it as unverified.
   docOcr: (env.DOC_OCR ?? "true") === "true",
-  docOcrModel: env.OLLAMA_OCR_MODEL ?? "minicpm-v4.6:1b",
+  // LFM3-VL-2B matched MiniCPM on all three OCR fixtures (3/3 exact, 10/10
+  // values, 0.0 WER), ran faster, and is the only one that could ground GUI
+  // controls at all. See .docs/19-lfm3-vision.md.
+  docOcrModel: env.OLLAMA_OCR_MODEL ?? "hf.co/LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M",
+  // Coordinate space a vision model reports targets in. "auto" reads the model
+  // name: LFM3-VL emits a 0..1000 normalized grid (verified on fixtures),
+  // while MiniCPM/Moondream emit image pixels. Getting this wrong rejects
+  // every correct answer, so it is explicit and overridable.
+  visionCoordinateSpace: (env.VISION_COORDINATE_SPACE ?? "auto").trim().toLowerCase(),
   docPython: env.PRIYA_PYTHON ?? "python",
   docConvertTimeoutMs: positiveInteger("DOC_CONVERT_TIMEOUT_MS", 180_000),
   docMaxChunks: positiveInteger("DOC_MAX_CHUNKS", 4000),
@@ -142,6 +150,13 @@ export const config = {
   // Phase 5 voice: Python service (faster-whisper STT + Pocket TTS locked voice)
   voiceServiceUrl: (env.VOICE_SERVICE_URL ?? "http://127.0.0.1:8100").replace(/\/+$/, ""),
   voiceEnabled: (env.VOICE_ENABLED ?? "true") === "true",
+  // Optional cloud reasoning escalation (owner request, 2026-12-04). OFF by
+  // default and never a fallback: only an explicit owner phrase for that one
+  // exchange. The key is read here and never persisted to memory or logs.
+  cloudEscalationEnabled: (env.CLOUD_ESCALATION_ENABLED ?? "false") === "true",
+  cloudEscalationUrl: (env.CLOUD_ESCALATION_URL ?? "").trim(),
+  cloudEscalationKey: (env.CLOUD_ESCALATION_KEY ?? "").trim(),
+  cloudEscalationModel: (env.CLOUD_ESCALATION_MODEL ?? "reasoning-model").trim(),
   // Phase 4.7 tools: WhatsApp sending (CallMeBot; empty = wa.me link fallback)
   // and MCP servers ("name=command args;name2=cmd2"). Tool actions are
   // owner-initiated through chat only.

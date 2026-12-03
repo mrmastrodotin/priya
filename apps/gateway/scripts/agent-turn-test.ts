@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createTurnRunner } from "../src/agent/turn.js";
 import { createSelfApprovals } from "../src/tools/approvals.js";
 import { clearTools, configureTools, registerTool, type ToolExecutionContext } from "../src/tools/registry.js";
-import { describeLocalImage } from "../src/agent/vision.js";
+import { describeLocalImage, locateControl, coordinateSpaceFor, toPixels } from "../src/agent/vision.js";
 import type { streamChat } from "../src/ollama.js";
 
 configureTools({ timeoutMs: 1000 }); clearTools();
@@ -51,13 +51,34 @@ now = 200; await approval.propose("fixture", action()); assert.match(approval.de
 await approval.propose("fixture", action()); await new Promise((resolve) => setTimeout(resolve, 25)); assert.equal(approval.current(), null);
 assert(messages.some((text) => text.includes("expired")));
 
+// The fixture model now reports a 0-1000 grid (measured on LFM3-VL), so a
+// reported (500,500) must arrive as the image centre in pixels.
 const visionChat: typeof streamChat = async (messages, handlers, options) => {
-  assert.equal(messages.at(-1)?.images?.[0], "Zml4dHVyZQ=="); assert(options?.model); assert.equal(messages[0].content.includes("not an agent"), true);
-  handlers.onDelta(JSON.stringify({ description: "Fixture visible button", targets: [{ label: "button", x: 5, y: 5 }] }));
+  assert.equal(messages.at(-1)?.images?.[0], "Zml4dHVyZQ=="); assert(options?.model);
+  // The observer prompt must always forbid acting on its own.
+  assert.ok(/not an agent|Do not execute or approve/.test(messages[0].content), "observer prompt forbids acting");
+  handlers.onDelta(JSON.stringify({ description: "Fixture visible button", targets: [{ label: "button", x: 500, y: 500 }] }));
   return { loadMs: 0, promptTokens: 0, evalTokens: 0, evalTps: 0, firstTokenMs: 0, totalMs: 0 };
 };
-const observation = await describeLocalImage({ data: "Zml4dHVyZQ==", mimeType: "image/png", width: 10, height: 10 }, "fixture", { signal: new AbortController().signal }, visionChat);
-assert.equal(observation.targets[0].x, 5);
+const observation = await describeLocalImage({ data: "Zml4dHVyZQ==", mimeType: "image/png", width: 400, height: 200 }, "fixture", { signal: new AbortController().signal }, visionChat);
+assert.equal(observation.targets[0].x, 200, "normalized x maps to the image centre");
+assert.equal(observation.targets[0].y, 100, "normalized y maps to the image centre");
+
+// Coordinate-space mapping is explicit and overridable per model. The default
+// comes from config (VISION_COORDINATE_SPACE may be pinned), so the inference
+// rule itself is checked with the override argument cleared.
+assert.equal(coordinateSpaceFor("hf.co/LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M"), "normalized1000");
+assert.equal(coordinateSpaceFor("anything", "auto"), "pixels", "an unknown model is assumed to report pixels");
+assert.equal(coordinateSpaceFor("minicpm-v4.6:1b", "auto"), "pixels");
+assert.equal(coordinateSpaceFor("anything", "pixels"), "pixels");
+assert.equal(coordinateSpaceFor("anything", "normalized1000"), "normalized1000");
+assert.deepEqual(toPixels({ x: 1000, y: 1000 }, "normalized1000", 1280, 720), { x: 1279, y: 719 }, "edges clamp inside the image");
+assert.deepEqual(toPixels({ x: 375, y: 139 }, "normalized1000", 1280, 720), { x: 480, y: 100 }, "the measured search-box case");
+
+// Single-target lookup returns a pixel point, and refuses an unbounded label.
+const located = await locateControl({ data: "Zml4dHVyZQ==", mimeType: "image/png", width: 1000, height: 1000 }, "button", { signal: new AbortController().signal }, visionChat);
+assert.deepEqual(located, { label: "button", x: 500, y: 500 });
+await assert.rejects(locateControl({ data: "Zml4dHVyZQ==", mimeType: "image/png", width: 10, height: 10 }, "x".repeat(300), { signal: new AbortController().signal }, visionChat), /bounded/);
 
 // A realistic enabled prompt (~9,900 chars) must still carry a tool result and
 // continue to a second model turn. This previously threw on the first result.

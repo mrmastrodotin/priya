@@ -1,0 +1,61 @@
+{
+  "model": "hf.co/LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M",
+  "fixtures": [
+    {
+      "fixture": "simple",
+      "model": "hf.co/LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M",
+      "exitCode": 0,
+      "seconds": 10.41,
+      "expected": "HELLO PRIYA 42",
+      "output": "## Page 1\n\n*[Image OCR]\nHELLO PRIYA 42\n[End OCR]*",
+      "diagnostics": "PRIYA_CONVERSION {\"warnings\": [\"Vision OCR is unverified and may invent or omit text. Check it against the original document.\", \"OCR conversion coverage is unverified; the converter may silently skip images or pages.\"], \"ocr\": true, \"conversionStatus\": \"ocr-unverified\", \"ocrCalls\": 1, \"ocrSuccesses\": 1}\n",
+      "exactNormalized": true,
+      "importantValuesMatched": [
+        "HELLO",
+        "PRIYA",
+        "42"
+      ],
+      "importantValuesTotal": 3,
+      "wordErrorRate": 0.0
+    },
+    {
+      "fixture": "business",
+      "model": "hf.co/LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M",
+      "exitCode": 0,
+      "seconds": 5.14,
+      "expected": "Invoice: INV-2026-104\nRevenue: 1450.75 INR\nRefund deadline: 30 days",
+      "output": "## Page 1\n\n*[Image OCR]\nInvoice: INV-2026-104\nRevenue: 1450.75 INR\nRefund deadline: 30 days\n[End OCR]*",
+      "diagnostics": "PRIYA_CONVERSION {\"warnings\": [\"Vision OCR is unverified and may invent or omit text. Check it against the original document.\", \"OCR conversion coverage is unverified; the converter may silently skip images or pages.\"], \"ocr\": true, \"conversionStatus\": \"ocr-unverified\", \"ocrCalls\": 1, \"ocrSuccesses\": 1}\n",
+      "exactNormalized": true,
+      "importantValuesMatched": [
+        "INV-2026-104",
+        "1450.75",
+        "30"
+      ],
+      "importantValuesTotal": 3,
+      "wordErrorRate": 0.0
+    },
+    {
+      "fixture": "technical",
+      "model": "hf.co/LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M",
+      "exitCode": 0,
+      "seconds": 5.5,
+      "expected": "IPv4 subnet: 192.168.1.0/26\nUsable hosts: 62\nDose: 0.5 mg (test data only)",
+      "output": "## Page 1\n\n*[Image OCR]\nIPv4 subnet: 192.168.1.0/26\nUsable hosts: 62\nDose: 0.5 mg (test data only)\n[End OCR]*",
+      "diagnostics": "PRIYA_CONVERSION {\"warnings\": [\"Vision OCR is unverified and may invent or omit text. Check it against the original document.\", \"OCR conversion coverage is unverified; the converter may silently skip images or pages.\"], \"ocr\": true, \"conversionStatus\": \"ocr-unverified\", \"ocrCalls\": 1, \"ocrSuccesses\": 1}\n",
+      "exactNormalized": true,
+      "importantValuesMatched": [
+        "192.168.1.0/26",
+        "62",
+        "0.5",
+        "mg"
+      ],
+      "importantValuesTotal": 4,
+      "wordErrorRate": 0.0
+    }
+  ],
+  "exactPasses": 3,
+  "valueMatches": 10,
+  "valueTotal": 10,
+  "meanWordErrorRate": 0.0
+}
