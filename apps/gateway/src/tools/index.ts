@@ -6,6 +6,7 @@ import { createFilesTools } from "../files/tools.js";
 import { createTerminalTools } from "../terminal/tools.js";
 import { createSystemTools } from "../system/terminal.js";
 import { createComputerMcp } from "../computer/mcpClient.js";
+import { createScreenLocateTool } from "../computer/locateTool.js";
 import { createWhatsAppTools } from "../whatsapp/tools.js";
 import { createGmailTools } from "../gmail/tools.js";
 import { configureTools, registerTool, type ToolDef } from "./registry.js";
@@ -29,6 +30,9 @@ export function registerAllTools(deps: { memory: MemoryStore; bridge?: Parameter
   const deniedPaths = [config.whatsappAuthDir, config.gmailTokenPath, config.gmailCredentialsPath];
   const computer = createComputerMcp({ cwd: path.resolve(root, "apps/gateway"), deps: { artifactRoot: config.computerArtifactsDir },
     registerTool, requireConfirmation: config.requireConfirmationForRisky });
+  // Read-only coordinate lookup for the current screenshot. Registered only when
+  // computer control is enabled, because it reads that provider's observation.
+  if (config.computerUseEnabled) registerTool(createScreenLocateTool());
   registerToolModules({
     memory: () => createMemoryTools(deps.memory),
     files: () => createFilesTools({ exportsDir: path.resolve(dataRoot, "exports"), codebaseRoot: root,

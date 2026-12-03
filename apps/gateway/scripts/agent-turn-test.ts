@@ -74,6 +74,15 @@ assert.equal(coordinateSpaceFor("anything", "pixels"), "pixels");
 assert.equal(coordinateSpaceFor("anything", "normalized1000"), "normalized1000");
 assert.deepEqual(toPixels({ x: 1000, y: 1000 }, "normalized1000", 1280, 720), { x: 1279, y: 719 }, "edges clamp inside the image");
 assert.deepEqual(toPixels({ x: 375, y: 139 }, "normalized1000", 1280, 720), { x: 480, y: 100 }, "the measured search-box case");
+// The owner's stated formula, as a permanent case:
+// X = x/1000*W, Y = y/1000*H. On 1920x1080, (750,300) must become (1440,324).
+assert.deepEqual(toPixels({ x: 750, y: 300 }, "normalized1000", 1920, 1080), { x: 1440, y: 324 });
+assert.deepEqual(toPixels({ x: 0, y: 0 }, "normalized1000", 1920, 1080), { x: 0, y: 0 }, "the top-left corner stays the top-left corner");
+// This owner machine reports 1536x864 logical at 125% DPI; a full-screen capture
+// is 1920x1080 physical, so conversion follows the capture, not the DPI-scaled size.
+assert.deepEqual(toPixels({ x: 500, y: 500 }, "normalized1000", 1920, 1080), { x: 960, y: 540 }, "screen centre");
+// Pixel-space models must pass through untouched.
+assert.deepEqual(toPixels({ x: 750, y: 300 }, "pixels", 1920, 1080), { x: 750, y: 300 }, "pixel reports are not rescaled");
 
 // Single-target lookup returns a pixel point, and refuses an unbounded label.
 const located = await locateControl({ data: "Zml4dHVyZQ==", mimeType: "image/png", width: 1000, height: 1000 }, "button", { signal: new AbortController().signal }, visionChat);

@@ -2,7 +2,8 @@
 
 Source of truth for the Priya build plan. Priya is a private, local-first personal AI companion that lives on the owner's own laptop: voice in and out, and a memory system that grows with the owner over time.
 
-**Status:** planning & research — not yet built (as of 2026-11-12).
+**Status:** built and running locally — P0–P8 plus the local Windows agent,
+multi-step orchestration, LFM3 vision and optional cloud escalation (2026-12-04).
 
 ## Docs
 
@@ -25,6 +26,9 @@ Source of truth for the Priya build plan. Priya is a private, local-first person
 | [14-ocr-comparison.md](14-ocr-comparison.md) | MiniCPM-v4.6:1b versus Moondream: fixture results, selected default and full ingestion verification |
 | [15-rich-chat.md](15-rich-chat.md) | Local Markdown/code/diagram/chart rendering, copying/downloads and server-scored selectable quizzes |
 | [16-messaging.md](16-messaging.md) | Gmail OAuth/tools and Baileys self-chat/media: setup, approvals, bounded downloads, tests and privacy limits |
+| [17-windows-daemon.md](17-windows-daemon.md) | PM2 setup, login persistence, log retention and approval boundaries |
+| [18-local-windows-agent.md](18-local-windows-agent.md) | Local files/PowerShell/computer-use tools, orchestration, strategies, trajectories and approvals |
+| [19-lfm3-vision.md](19-lfm3-vision.md) | LFM3-VL-2B chosen as the vision model on measured evidence, the 0–1000 coordinate finding, and why Omni is deferred |
 
 ## Hard constraints (read first)
 

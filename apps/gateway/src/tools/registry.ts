@@ -84,6 +84,8 @@ export function toolInstructions(query?: string): string {
     if (/file|folder|director|code|document|patch|edit|copy|move|read|write|search|list/i.test(query) && /File|Directory|create_doc|searchFiles|readFileContent/.test(name)) return true;
     if (/run|build|script|terminal|powershell|open|launch|app|chrome|browser|desktop/i.test(query) && /PowerShell|Application|terminal_exec/.test(name)) return true;
     if (/screen|desktop|click|mouse|keyboard|type|chrome|browser|gmail|whatsapp desktop|computer/i.test(query) && name.startsWith("mcp.computer.")) return true;
+    // The coordinate lookup is only useful alongside desktop control.
+    if (/screen|desktop|click|mouse|drag|scroll|select|button|field|search/i.test(query) && name === "locateOnScreen") return true;
     if (/email|gmail|mail|inbox/i.test(query) && /Email/.test(name)) return true;
     return /whatsapp|notify|send/i.test(query) && /WhatsApp|send_whatsapp/.test(name);
   };
@@ -97,7 +99,8 @@ export function toolInstructions(query?: string): string {
     pathsLine,
     "To use one, end your reply with exactly one line and nothing after it:", '[TOOL: tool_name {"arg": "value"}]',
     "The gateway will return a result or an approval preview. Never invent results or repeat uncertain side effects.",
-    "Enabled tools: " + available.map((tool) => tool.name).join(", "), ...lines].join("\n");
+    registry.has("locateOnScreen") ? "For desktop input: take a screenshot, call locateOnScreen with one control name, then pass its x,y unchanged. Never scale coordinates." : "",
+    "Enabled tools: " + available.map((tool) => tool.name).join(", "), ...lines].filter(Boolean).join("\n");
 }
 
 /** Local models routinely write Windows paths as "C:\Users\me\Downloads" inside
