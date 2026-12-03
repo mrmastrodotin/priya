@@ -29,6 +29,7 @@ multi-step orchestration, LFM3 vision and optional cloud escalation (2026-12-04)
 | [17-windows-daemon.md](17-windows-daemon.md) | PM2 setup, login persistence, log retention and approval boundaries |
 | [18-local-windows-agent.md](18-local-windows-agent.md) | Local files/PowerShell/computer-use tools, orchestration, strategies, trajectories and approvals |
 | [19-lfm3-vision.md](19-lfm3-vision.md) | LFM3-VL-2B chosen as the vision model on measured evidence, the 0–1000 coordinate finding, and why Omni is deferred |
+| [20-gui-execution-reliability.md](20-gui-execution-reliability.md) | Runtime-enforced GUI execution: grounding provenance, state machine, approval policy, window/document safety and evidence-required completion |
 
 ## Hard constraints (read first)
 
