@@ -187,10 +187,20 @@ export function createFilesTools(deps: FilesToolDeps): ToolDef[] {
   };
   const refuse = async () => "Approval required. No file was changed or desktop action performed.";
 
+  /** Directory entries are single names, never paths. Accept only a plain basename
+   *  (no separators, no dot-segments) and join it to the already-validated parent. */
+  const childOf = (parent: string, name: string): string => {
+    const safe = path.basename(name);
+    if (safe !== name || safe === "." || safe === ".." || safe.length === 0 || /[\\/\u0000-\u001f]/.test(name)) {
+      throw new Error("Invalid directory entry name");
+    }
+    return path.join(parent, safe);
+  };
+
   /** Stream directory entries: result count, examined entries, depth, time, and abort are all bounded. */
   const walk = (root: DirectorySnapshot, depthLimit: number, matches: (name: string) => boolean, signal?: AbortSignal) => {
     const deadline = Date.now() + READ_TIMEOUT_MS;
-    const entries: { path: string; type: "directory" | "file" }[] = [];
+    const entries: { path: string; type: "directory" | "file"; bytes?: number }[] = [];
     let visits = 0; let skipped = 0; let truncated = false;
     const check = () => { signal?.throwIfAborted(); if (Date.now() >= deadline) throw new Error("File traversal timed out"); };
     const visit = (directory: DirectorySnapshot, depth: number) => {
@@ -205,8 +215,9 @@ export function createFilesTools(deps: FilesToolDeps): ToolDef[] {
           if (!entry) break;
           visits++;
           if (entry.isSymbolicLink() || (!entry.isFile() && !entry.isDirectory()) || SKIP_DIRECTORY.test(entry.name)) { skipped++; continue; }
-          const file = path.join(directory.filePath, entry.name);
+          const file = childOf(directory.filePath, entry.name);
           let child: DirectorySnapshot | undefined;
+          let bytes: number | undefined;
           try {
             policy.check(file);
             if (entry.isDirectory()) child = inspectDirectory(file, signal);
@@ -214,9 +225,12 @@ export function createFilesTools(deps: FilesToolDeps): ToolDef[] {
               // No content reads for listing/search. Enforce regular-file/hardlink safety.
               const stat = fs.lstatSync(file);
               if (!stat.isFile() || stat.nlink !== 1 || canonicalFilePath(file).toLowerCase() !== file.toLowerCase()) { skipped++; continue; }
+              bytes = stat.size;
             }
           } catch (error) { check(); skipped++; continue; }
-          if (matches(entry.name)) entries.push({ path: file, type: child ? "directory" : "file" });
+          // Sizes come from the stat already performed for safety: without them the
+          // owner's "which files are largest?" is structurally unanswerable.
+          if (matches(entry.name)) entries.push(bytes === undefined ? { path: file, type: child ? "directory" : "file" } : { path: file, type: "file", bytes });
           if (child && depth < depthLimit && entries.length < MAX_ENTRIES) visit(child, depth + 1);
           if (truncated || entries.length >= MAX_ENTRIES) { truncated = true; break; }
         }
@@ -233,12 +247,27 @@ export function createFilesTools(deps: FilesToolDeps): ToolDef[] {
   };
 
   return [
-    { name: "listDirectory", description: "List safe local file/directory paths, at most depth 3 and 200 entries. Secret paths, links, node_modules, .git and AppData are skipped.",
-      argsSchema: '{"dirPath": string, "recursive": boolean(optional)}', timeoutMs: READ_TIMEOUT_MS,
+    { name: "listDirectory", description: "List safe local file/directory paths with file sizes in bytes, at most depth 3 and 200 entries. Secret paths, links, node_modules, .git and AppData are skipped.",
+      argsSchema: '{"dirPath": string, "recursive": boolean(optional), "sortBy": "name"|"size"(optional), "limit": number(optional, 1-200)}', timeoutMs: READ_TIMEOUT_MS,
       run: async (args, context) => {
         if (args.recursive !== undefined && typeof args.recursive !== "boolean") throw new Error("recursive must be boolean");
+        if (args.sortBy !== undefined && args.sortBy !== "name" && args.sortBy !== "size") throw new Error("sortBy must be name or size");
         const depth = boundedInteger(args.depth, args.recursive ? 3 : 1, 1, 3, "depth");
-        return JSON.stringify(walk(inspectDirectory(directoryArg(args), context?.signal), depth, () => true, context?.signal));
+        const listed = walk(inspectDirectory(directoryArg(args), context?.signal), depth, () => true, context?.signal);
+        let entries = listed.entries;
+        if (args.sortBy === "size") {
+          // Directories have no size; keep them after the sized files, largest first.
+          entries = [...entries].sort((a, b) => {
+            const left = a.type === "file" ? a.bytes ?? -1 : -1;
+            const right = b.type === "file" ? b.bytes ?? -1 : -1;
+            return right - left || a.path.localeCompare(b.path);
+          });
+        }
+        const limit = args.limit === undefined ? undefined : boundedInteger(args.limit, 50, 1, MAX_ENTRIES, "limit");
+        if (limit !== undefined && entries.length > limit) {
+          return JSON.stringify({ ...listed, entries: entries.slice(0, limit), truncated: true, shown: limit });
+        }
+        return JSON.stringify({ ...listed, entries });
       } },
     { name: "searchFiles", description: "Search safe filenames with a literal substring or * / ? glob. Bounded to 200 results, 2000 visited entries, 32 levels; skip node_modules, .git, AppData and secrets.",
       argsSchema: '{"rootDir": string, "query": string, "extension": string(optional)}', timeoutMs: READ_TIMEOUT_MS,

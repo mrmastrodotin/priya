@@ -59,6 +59,21 @@ try {
   assert.equal(nonTask.reply, "Plain fixture reply."); assert.equal(plannerCalls, 0);
   assert.equal(tasks.list().length, 0, "chatter never creates task rows");
 
+  // Owner phrasings that must enter the planned path. "list my …" previously
+  // slipped through the gate and became an unplanned one-shot guess. Uses a
+  // throwaway store so these probe tasks stay out of the assertions below.
+  const gateEngine = createTaskEngine({ memory, tasks: new TaskStore(":memory:"), channel: "browser", log: () => {}, chat, embed, maxComputerSteps: 3,
+    screenshot: async () => "fixture screenshot", observe: async () => "Fixture visual: ok" });
+  for (const request of ["list my downloads folder", "show me the files in my documents", "check my downloads for big files"]) {
+    const before = plannerCalls;
+    script = ["Fixture listing reply."];
+    await gateEngine.start([{ role: "user", content: request }], request);
+    assert.equal(plannerCalls, before + 1, `"${request}" must be planned`);
+    gateEngine.clear();
+  }
+
+  plannerCalls = 0; // the gate probes above used this counter; restart the count for the main task
+
   script = ['[TOOL: runPowerShell {"command":"npm run build"}]', '[TOOL: runPowerShell {"command":"npm run build"}]', "The build now passes with exit code 0."];
   const done = await engine.start([{ role: "user", content: "fix the build errors in my project" }], "fix the build errors in my project");
   assert.equal(done.reply, "The build now passes with exit code 0.");

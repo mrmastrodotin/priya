@@ -29,6 +29,16 @@ await new Promise((resolve) => setTimeout(resolve, 55)); assert.equal(released, 
 assert.equal(parseToolCall('Text\n[TOOL: prepared {}]')?.name, "prepared");
 assert.equal(parseToolCall('```\n[TOOL: prepared {}]'), null);
 assert.equal(parseToolCall('[TOOL: prepared []]'), null);
+// Local models emit Windows paths with single backslashes inside JSON. Those
+// must still parse, while legal escapes keep their meaning.
+{
+  const windows = parseToolCall('[TOOL: listDirectory {"dirPath": "C:\\Users\\Mastro\\Downloads"}]');
+  assert.equal(windows?.args.dirPath, "C:\\Users\\Mastro\\Downloads");
+  const nested = parseToolCall('[TOOL: writeOrEditFile {"filePath": "D:\\priya\\a.txt", "content": "line\\nnext"}]');
+  assert.equal(nested?.args.filePath, "D:\\priya\\a.txt");
+  assert.equal(nested?.args.content, "line\nnext", "a legal \\n escape is not double-escaped");
+  assert.equal(parseToolCall('[TOOL: bad {"x": 1]'), null, "genuinely malformed JSON is still refused");
+}
 clearTools();
 let disabledCalled = false;
 registerToolModules({ memory: () => [tool("memory", async () => "okay")], computer: () => { disabledCalled = true; return []; } },

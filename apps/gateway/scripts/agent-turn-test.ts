@@ -58,5 +58,28 @@ const visionChat: typeof streamChat = async (messages, handlers, options) => {
 };
 const observation = await describeLocalImage({ data: "Zml4dHVyZQ==", mimeType: "image/png", width: 10, height: 10 }, "fixture", { signal: new AbortController().signal }, visionChat);
 assert.equal(observation.targets[0].x, 5);
+
+// A realistic enabled prompt (~9,900 chars) must still carry a tool result and
+// continue to a second model turn. This previously threw on the first result.
+{
+  const sizes: number[] = [];
+  const longChat: typeof streamChat = async (messages, handlers) => {
+    sizes.push(messages.reduce((sum, message) => sum + message.content.length, 0));
+    handlers.onDelta(replies.shift() ?? "Done fixture.");
+    return { loadMs: 0, promptTokens: 0, evalTokens: 1, evalTps: 1, firstTokenMs: 1, totalMs: 1 };
+  };
+  let listings = 0;
+  registerTool({ name: "listDirectory", description: "fixture listing", argsSchema: "{}",
+    run: async () => { listings++; return JSON.stringify({ entries: Array.from({ length: 60 }, (_, index) => ({ path: `C:\\owner\\Downloads\\file-${index}.bin`, type: "file", bytes: 1000 - index })) }); } });
+  const longRunner = createTurnRunner({ chat: longChat, maxSteps: 8, contextLimit: 14336 });
+  replies = ['[TOOL: listDirectory {"dirPath": "C:\\\\owner\\\\Downloads"}]', "The 5 largest files are fixture-0.bin (1000 B) through fixture-4.bin (996 B)."];
+  const question = "List my Downloads folder, sorted by size, and tell me the 5 largest files.";
+  const listed = await longRunner.start([{ role: "system", content: "P".repeat(9910) }, { role: "user", content: question }], question);
+  assert.equal(listings, 1, "the tool actually ran");
+  assert.match(listed.reply, /largest files/);
+  assert.equal(sizes.length, 2, "a second model turn happened after the tool result");
+  assert.ok(sizes.every((size) => size <= 14336), `every prompt stays inside the budget (${sizes.join(", ")})`);
+}
+
 clearTools();
 console.log("PASS resumable task, screenshot-first, retained step budget, YES/NO/expiry and local vision routing (fixtures only)");

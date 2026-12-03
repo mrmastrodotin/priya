@@ -68,10 +68,23 @@ function expandHome(file: string): string {
   if (file.startsWith("~")) throw new Error("Only ~ or ~/ home paths are supported");
   return file;
 }
+/** The owner says "Downloads", not "C:\\Users\\…\\Downloads". A bare known shell
+ *  folder name resolves under the home directory, but only when that folder
+ *  really exists there — otherwise it stays cwd-relative as before. */
+const KNOWN_SHELL_FOLDERS = new Set(["downloads", "desktop", "documents", "pictures", "music", "videos"]);
+function expandKnownFolder(file: string): string {
+  if (file.includes("/") || file.includes("\\") || /^[a-z]:/i.test(file)) return file;
+  if (!KNOWN_SHELL_FOLDERS.has(file.toLowerCase())) return file;
+  const home = process.env.USERPROFILE ?? process.env.HOME;
+  if (!home || !path.isAbsolute(home)) return file;
+  // A named candidate that does not exist must not silently become a cwd path
+  // the model then believes is the owner's folder.
+  try { return fs.statSync(path.join(home, file)).isDirectory() ? path.join(home, file) : file; } catch { return file; }
+}
 function resolvePath(file: string, cwd: string, secrets: boolean): string {
   if (typeof file !== "string") throw new Error("File path must be a string");
   validatePath(file, secrets); // Before normalization can erase suspicious components.
-  const expanded = expandHome(file);
+  const expanded = expandKnownFolder(expandHome(file));
   validatePath(expanded, secrets);
   if (process.platform !== "win32" && expanded.includes("\\")) throw new Error("Backslash file paths require Windows");
   const resolved = path.resolve(cwd, expanded);

@@ -117,7 +117,16 @@ try {
     assert.equal(createFilePathPolicy({ allowedRoots: [] }, root).check instanceof Function, true);
     assert.throws(() => createFilePathPolicy({ allowedRoots: [] }, root).check(fixture("code/file")), /outside allowed/);
     const originalHome = process.env.USERPROFILE; process.env.USERPROFILE = temp;
-    try { assert.equal(resolveFilePath("~/code/entry.ts", root), fixture("code/entry.ts")); assert.equal(resolveFilePath("~", root), temp); }
+    try {
+      assert.equal(resolveFilePath("~/code/entry.ts", root), fixture("code/entry.ts")); assert.equal(resolveFilePath("~", root), temp);
+      // Bare shell-folder names resolve to the owner's home, not the gateway cwd.
+      fs.mkdirSync(fixture("Downloads"), { recursive: true });
+      assert.equal(resolveFilePath("Downloads", root), fixture("Downloads"));
+      // Windows paths are case-insensitive; the same folder may come back in either case.
+      assert.equal(fs.realpathSync(resolveFilePath("downloads", root)).toLowerCase(), fs.realpathSync(fixture("Downloads")).toLowerCase());
+      // A name that does not exist under home stays cwd-relative (no silent relocation).
+      assert.equal(resolveFilePath("Music", root), path.resolve(root, "Music"));
+    }
     finally { if (originalHome === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = originalHome; }
     assert.equal(isWithinPath("C:\\agent", "c:\\AGENT\\src\\file.ts"), true);
     assert.equal(isWithinPath("C:\\agent", "C:\\agent-old\\file.ts"), false); assert.equal(isWithinPath("C:\\agent", "D:\\agent\\file.ts"), false);
@@ -143,6 +152,15 @@ try {
     const bounded = JSON.parse(await get("searchFiles").run({ directoryPath: broad, query: "not-present" }));
     assert.equal(bounded.visited, 2000); assert.equal(bounded.truncated, true); assert.equal(bounded.entries.length, 0);
     const aborted = new AbortController(); aborted.abort(); await assert.rejects(get("listDirectory").run({ directoryPath: listing }, { signal: aborted.signal }));
+    // "Which files are largest?" needs real byte sizes and a bounded size sort.
+    put("sizes/small.bin", Buffer.alloc(10)); put("sizes/large.bin", Buffer.alloc(9000)); put("sizes/mid.bin", Buffer.alloc(400));
+    const bySize = JSON.parse(await get("listDirectory").run({ directoryPath: fixture("sizes"), sortBy: "size", limit: 2 }));
+    assert.equal(bySize.entries.length, 2); assert.match(bySize.entries[0].path, /large\.bin$/); assert.equal(bySize.entries[0].bytes, 9000);
+    assert.match(bySize.entries[1].path, /mid\.bin$/); assert.equal(bySize.entries[1].bytes, 400); assert.equal(bySize.truncated, true);
+    const byName = JSON.parse(await get("listDirectory").run({ directoryPath: fixture("sizes") }));
+    assert.equal(byName.entries.find((entry: { path: string }) => entry.path.endsWith("small.bin")).bytes, 10);
+    await assert.rejects(get("listDirectory").run({ directoryPath: fixture("sizes"), sortBy: "date" }), /sortBy/);
+    await assert.rejects(get("listDirectory").run({ directoryPath: fixture("sizes"), limit: 0 }), /limit/);
   });
   await test("UTF-8/PDF local read, output and byte limits, no mutation", async () => {
     const reads = createFilesTools({ ...base, maxBytes: undefined });

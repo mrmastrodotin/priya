@@ -23,7 +23,7 @@ export interface EngineOptions {
 interface Current { runner: ReturnType<typeof createTurnRunner>; taskId: number | null; strategyIds: number[]; title: string | null; actions: string[] }
 
 /** Requests that deserve a planned task rather than a plain chat reply. */
-const ACTION_RE = /\b(write|save|store|patch|edit|refactor|fix|copy|move|delete|remove|rename|run|execute|build|compile|install|open|launch|start\s+(?:the\s+)?app|screenshot|click|type|organize|send|reply\s+to|search\s+for|list\s+(?:all|the)|clean|backup|export)\b/i;
+const ACTION_RE = /\b(write|save|store|patch|edit|refactor|fix|copy|move|delete|remove|rename|run|execute|build|compile|install|open|launch|start\s+(?:the\s+)?app|screenshot|click|type|organize|send|reply\s+to|search\s+for|find|list|show\s+me|check\s+(?:my|the)|inspect|clean|backup|export|summari[sz]e\s+(?:my|the))\b/i;
 const PLAN_SCHEMA = { type: "object", properties: { title: { type: "string" }, steps: { type: "array", items: { type: "string" } } }, required: ["title", "steps"] } as const;
 const MAX_LIBRARY = 200;
 const LEARN_MIN_ACTIONS = 2;
