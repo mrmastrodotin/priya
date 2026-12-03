@@ -26,6 +26,11 @@ const context = vm.createContext({
   browserRunners: new Set(), browserApprovals: new Set(), selfApprovals: { clear() {}, current() { return null; } }, lifecycle: { stopping: false },
   tasks: {}, createTaskEngine() { return { clear() {}, pending: false }; },
   ActionConfirmations,
+  // Browser approval lane: the fixture keeps it inert so no OS action can run.
+  createBrowserApprovals({ send }) {
+    void send;
+    return { propose: () => "Awaiting your approval.", confirm: async () => "nothing to confirm", cancel: () => "nothing to cancel", clear() {}, current: () => null };
+  },
   InteractionSession, QUESTION_SCHEMA, extractChoice, publicQuestionText, publicAnswerText,
   reviews: { cancel() {}, enqueue() {} },
   FORGET_RE: /^forget this conversation$/i,
