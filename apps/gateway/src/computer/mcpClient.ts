@@ -125,7 +125,9 @@ function validateKnown(args: Record<string, unknown>): void {
   if (args.text !== undefined && (typeof args.text !== "string" || args.text.length > MAX_TEXT || args.text.includes("\0") || /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u.test(args.text))) throw new Error("Invalid computer text");
   if (READ_ONLY.has(action) && (args.coordinate !== undefined || args.text !== undefined)) throw new Error("Screenshot/cursor actions do not accept coordinate or text");
   if (["key", "type", "scroll"].includes(action) && (typeof args.text !== "string" || !args.text.length)) throw new Error("This computer action requires text");
-  if (["mouse_move", "left_click_drag", "scroll"].includes(action) && args.coordinate === undefined) throw new Error("This computer action requires coordinate");
+  // A pointer action is satisfied by a grounding record; the runtime injects the
+  // point. Inline coordinates alone are never enough.
+  if (["mouse_move", "left_click_drag", "scroll"].includes(action) && args.groundingId === undefined) throw new Error("This computer action requires a groundingId from locateOnScreen");
   if (["key", "type"].includes(action) && args.coordinate !== undefined) throw new Error("Keyboard actions do not accept coordinate");
   if (!["key", "type", "scroll"].includes(action) && args.text !== undefined) throw new Error("This computer action does not accept text");
   if (action === "key" && (String(args.text).length > 256 || /[\x00-\x1f\x7f]/.test(String(args.text)))) throw new Error("Invalid key command");
@@ -300,11 +302,24 @@ export function createComputerMcp(options: ComputerMcpOptions) {
     const input = snapshot(args);
     if (entry.native === "computer") validateKnown(input.args);
     if (!entry.validate && entry.native !== "computer") throw new Error("Unsupported tool schema; computer input refused safely");
-    if (entry.validate && !entry.validate(input.args).valid) throw new Error("Computer arguments do not match the discovered tool schema");
+    // The provider's schema knows nothing about our provenance tokens, so they
+    // are validated above and excluded from the schema check.
+    const forSchema: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(input.args)) {
+      if (key !== "captureId" && key !== "groundingId") forSchema[key] = value;
+    }
+    if (entry.validate && !entry.validate(forSchema).valid) throw new Error("Computer arguments do not match the discovered tool schema");
     const readonly = entry.native === "computer" && READ_ONLY.has(String(input.args.action));
     return { entry, ...input, readonly };
   }
-  function inputGuard(args: Record<string, unknown>, turn: ToolTurn): void {
+  /**
+   * Validate that input is safe to perform and return the point to use.
+   *
+   * The approved argument object is frozen, so the resolved point is returned
+   * rather than written back: the planner can never influence the pixel, and the
+   * frozen invocation the owner approved keeps its exact bytes.
+   */
+  function inputGuard(args: Record<string, unknown>, turn: ToolTurn): [number, number] | undefined {
     const observation = turn.observation;
     if (!observation?.seen) throw new Error("Call get_screenshot and have the parent vision loop analyze it before computer input");
     if (!Number.isSafeInteger(observation.width) || !Number.isSafeInteger(observation.height) || observation.width < 1 || observation.height < 1 || observation.width > MAX_IMAGE_EDGE || observation.height > MAX_IMAGE_EDGE || observation.mimeType !== "image/png") throw new Error("Invalid analyzed screenshot observation; call get_screenshot");
@@ -314,8 +329,7 @@ export function createComputerMcp(options: ComputerMcpOptions) {
       throw new Error("These coordinates belong to an older screenshot. Take a fresh screenshot and locate the control again.");
     }
     if (Array.isArray(args.coordinate) && (Number(args.coordinate[0]) >= observation.width || Number(args.coordinate[1]) >= observation.height)) throw new Error("coordinate is outside the analyzed screenshot IMAGE space; do not scale coordinates yourself");
-    // Resolve the runtime grounding record and replace any caller-supplied point
-    // with the one the runtime issued. A planner cannot influence the pixel.
+    // Resolve the runtime grounding record. A planner cannot influence the pixel.
     if (typeof args.groundingId === "string") {
       const record = resolveGrounding(args.groundingId, turn);
       const supplied = Array.isArray(args.coordinate) ? args.coordinate : undefined;
@@ -323,8 +337,9 @@ export function createComputerMcp(options: ComputerMcpOptions) {
         throw new Error("The supplied coordinate does not match the grounding record; the runtime will not accept an altered point");
       }
       if (record.x >= observation.width || record.y >= observation.height) throw new Error("The grounding record is outside the analyzed screenshot");
-      args.coordinate = [record.x, record.y];
+      return [record.x, record.y];
     }
+    return Array.isArray(args.coordinate) ? [Number(args.coordinate[0]), Number(args.coordinate[1])] : undefined;
   }
   async function capture(result: unknown, turn: ToolTurn, signal: AbortSignal): Promise<string> {
     const png = pngResult(result);
@@ -344,7 +359,7 @@ export function createComputerMcp(options: ComputerMcpOptions) {
     if (state !== "ready" || !client) throw new Error("Computer MCP is not ready; startup/discovery must complete first");
     if (busy) throw new Error("Another computer MCP call is in progress; do not run desktop actions concurrently");
     if (turn.computerSteps >= Math.min(MAX_STEPS, turn.maxComputerSteps)) throw new Error("Computer turn step limit reached (maximum 12 native calls including screenshots)");
-    if (!input.readonly) inputGuard(input.args, turn);
+    const resolvedPoint = input.readonly ? undefined : inputGuard(input.args, turn);
     const isScreenshot = input.entry.native === "computer" && input.args.action === "get_screenshot";
     const signal = AbortSignal.any([context!.signal, turn.signal]);
     busy = true;
@@ -356,11 +371,12 @@ export function createComputerMcp(options: ComputerMcpOptions) {
         if ((!input.readonly || isScreenshot) && turn.observation) turn.observation.seen = false;
         // captureId/groundingId are our provenance tokens, not provider fields.
         // Build the native arguments from a frozen copy so the provider still
-        // receives exactly what was approved.
+        // receives exactly what was approved, with the runtime's resolved point.
         const nativeArgs: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(input.args)) {
-          if (key !== "captureId" && key !== "groundingId") nativeArgs[key] = value;
+          if (key !== "captureId" && key !== "groundingId" && key !== "coordinate") nativeArgs[key] = value;
         }
+        if (resolvedPoint) nativeArgs.coordinate = [resolvedPoint[0], resolvedPoint[1]];
         Object.freeze(nativeArgs);
         if (Array.isArray(nativeArgs.coordinate)) Object.freeze(nativeArgs.coordinate);
         // The record is spent before the click: a retry cannot click twice.
@@ -395,18 +411,22 @@ export function createComputerMcp(options: ComputerMcpOptions) {
   async function execute(name: string, args: Record<string, unknown>, context?: ToolExecutionContext): Promise<string> {
     contextTurn(context);
     const input = validate(name, args);
-    if (!input.readonly || input.confirmation) throw new Error("Approval required: prepare and confirm this exact computer action before execution. Before input, call get_screenshot and have the parent vision loop analyze it.");
+    // Only genuine input needs an approval; a read-only observation never does,
+    // and a model-supplied confirmation flag cannot change that.
+    if (!input.readonly) throw new Error("Approval required: prepare and confirm this exact computer action before execution. Before input, call get_screenshot and have the parent vision loop analyze it.");
     return invoke(input, context);
   }
   async function prepare(name: string, args: Record<string, unknown>, context?: ToolExecutionContext): Promise<PreparedToolAction> {
     const turn = contextTurn(context);
     const input = validate(name, args);
-    if (!input.readonly) inputGuard(input.args, turn);
+    // Resolve and validate the runtime point at preparation time so the preview
+    // shows exactly what will happen; the point is revalidated at execution.
+    const preparedPoint = input.readonly ? undefined : inputGuard(input.args, turn);
     const preparedObservation = turn.observation;
     const turnId = turn.id;
     let consumed = false;
     return {
-      preview: `Desktop GUI action with broad access; input can send messages or change/delete data. IMAGE-space coordinates are forwarded unchanged. Exact request: ${JSON.stringify({ tool: input.entry.native, ...input.args })}.`,
+      preview: `Desktop GUI action with broad access; input can send messages or change/delete data. Exact target: ${JSON.stringify({ tool: input.entry.native, ...input.args, ...(preparedPoint ? { resolvedPoint: preparedPoint } : {}) })}.`,
       approval: "whatsapp-risky",
       release: () => { consumed = true; },
       execute: async (executionContext) => {

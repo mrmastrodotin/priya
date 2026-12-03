@@ -17,10 +17,19 @@
 
 param([Parameter(ValueFromPipeline = $true)] [string] $Request)
 
-begin { $inputText = "" }
-process { $inputText += $Request }
+begin { $chunks = New-Object System.Collections.ArrayList }
+process { if ($null -ne $Request) { [void]$chunks.Add($Request) } }
 
 end {
+  # Read the whole request from stdin. Reading the console stream directly is
+  # more reliable than relying on pipeline parameter binding for a JSON blob.
+  $stdinText = ""
+  if ($chunks.Count -gt 0) {
+    $stdinText = ($chunks -join "")
+  } else {
+    $stdinText = [Console]::In.ReadToEnd()
+  }
+  $inputText = $stdinText.Trim()
   Add-Type -AssemblyName UIAutomationClient
   Add-Type -AssemblyName UIAutomationTypes
 
@@ -41,32 +50,29 @@ end {
   if (-not $req -or -not $req.op) { Fail "Request needs an op" }
 
   $root = [System.Windows.Automation.AutomationElement]::RootElement
-  $allChildren = New-Object System.Windows.Automation.Condition(
-    [System.Windows.Automation.Automation]::TrueCondition)
+  # TrueCondition matches every element; Condition itself is abstract.
+  $allChildren = [System.Windows.Automation.Condition]::TrueCondition
 
-  function Get-ForegroundWindow {
-    $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $allChildren)
-    foreach ($w in $wins) {
-      $handle = $w.Current.NativeWindowHandle
-      if ($handle -ne 0) {
-        $fg = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$handle)
-        if ($fg) { return $fg }
-      }
-    }
+  # The foreground window, not "the first child with a handle". Picking the
+  # wrong window would make every document-safety check meaningless.
+  Add-Type -Namespace Priya -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern System.IntPtr GetForegroundWindow();
+'@
+
+  function Get-TargetWindow {
+    $hwnd = [Priya.Native]::GetForegroundWindow()
+    if ($hwnd -eq [System.IntPtr]::Zero) { return $null }
+    try {
+      $element = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+      if ($element) { return $element }
+    } catch { }
     return $null
   }
 
   if ($req.op -eq "activeWindow") {
-    # The top-level window with a real handle whose name is nonempty.
-    $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $allChildren)
-    $chosen = $null
-    foreach ($w in $wins) {
-      if ($w.Current.NativeWindowHandle -ne 0 -and $w.Current.Name) {
-        $chosen = $w
-        break
-      }
-    }
-    if (-not $chosen) { Fail "No active window found" }
+    $chosen = Get-TargetWindow
+    if (-not $chosen) { Fail "No foreground window found" }
     $procId = $chosen.Current.ProcessId
     $procName = ""
     try { $procName = (Get-Process -Id $procId -ErrorAction Stop).ProcessName } catch { }
@@ -83,13 +89,9 @@ end {
     exit 0
   }
 
-  # Locate a descendant window-level container for the remaining operations.
-  $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $allChildren)
-  $window = $null
-  foreach ($w in $wins) {
-    if ($w.Current.NativeWindowHandle -ne 0 -and $w.Current.Name) { $window = $w; break }
-  }
-  if (-not $window) { Fail "No active window found" }
+  # Locate the foreground window for the remaining operations.
+  $window = Get-TargetWindow
+  if (-not $window) { Fail "No foreground window found" }
 
   $conditions = @()
   if ($req.name) {

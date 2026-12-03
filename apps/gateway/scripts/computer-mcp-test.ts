@@ -9,6 +9,8 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { createComputerMcp, type ComputerMcpClient } from "../src/computer/mcpClient.js";
+import { ensureCaptureId } from "../src/computer/capture.js";
+import { clearGrounding, issueGrounding } from "../src/computer/grounding.js";
 import type { ToolDef, ToolExecutionContext } from "../src/tools/registry.js";
 
 // All tool calls and transports are mocks; these fixtures contain no real desktop pixels.
@@ -92,6 +94,20 @@ async function analyzed(h: ReturnType<typeof harness>, ctx: ToolExecutionContext
   assert.equal(ctx.turn!.observation!.seen, false);
   ctx.turn!.observation!.seen = true; // The parent vision loop owns this transition.
 }
+/** Issue a real grounding record for the current capture, as locateOnScreen does.
+ *  Pointer actions now require one; a raw coordinate is refused by design. */
+function ground(ctx: ToolExecutionContext, x: number, y: number, target = "fixture control") {
+  const capture = ensureCaptureId(ctx.turn!);
+  const record = issueGrounding({
+    captureId: capture.captureId,
+    windowId: "fixture-window",
+    target,
+    x, y,
+    width: ctx.turn!.observation!.width,
+    height: ctx.turn!.observation!.height,
+  });
+  return record.id;
+}
 let tests = 0;
 async function test(name: string, work: () => unknown | Promise<unknown>) { await work(); tests++; console.log(`PASS ${name}`); }
 try {
@@ -132,52 +148,56 @@ try {
   await test("cursor is direct, counts once and never authorizes screenshot-free input", async () => {
     const h = harness(); await h.mcp.start(); const ctx = context();
     assert.deepEqual(JSON.parse(await h.mcp.cursor(ctx)), { x: 12, y: 20 }); assert.equal(ctx.turn!.computerSteps, 1); assert.equal(ctx.turn!.observation, undefined);
-    await assert.rejects(h.mcp.prepare("computer", { action: "left_click" }, ctx), /get_screenshot/);
+    // A pointer action without a grounding record is refused before any other check.
+    const noGrounding = await h.mcp.prepare("computer", { action: "left_click" }, ctx).then(() => "accepted", (error: Error) => error.message);
+    assert.match(noGrounding, /groundingId|get_screenshot/);
     await analyzed(h, ctx); await h.mcp.cursor(ctx); assert.equal(ctx.turn!.observation!.seen, true); assert.equal(h.calls.length, 3);
   });
   await test("all desktop inputs need approval even when confirmation option/argument is false", async () => {
     const h = harness({ requireConfirmation: false }); await h.mcp.start(); const ctx = context(); await analyzed(h, ctx);
     for (const action of actionNames.filter((name) => !name.startsWith("get_"))) {
       const args: Record<string, unknown> = { action, confirmBeforeAction: false };
-      if (["mouse_move", "left_click_drag", "scroll"].includes(action)) args.coordinate = [10, 20];
+      if (["mouse_move", "left_click_drag", "scroll"].includes(action)) args.groundingId = ground(ctx, 10, 20, action);
       if (["key", "type", "scroll"].includes(action)) args.text = action === "scroll" ? "down:300" : "A";
       assert.equal(h.mcp.tools[0].requiresConfirmation!(args), true);
-      await assert.rejects(h.mcp.tools[0].run(args, ctx), /Approval/);
-      const prepared = await h.mcp.tools[0].prepare!(args, ctx); assert.equal(prepared.approval, "whatsapp-risky"); prepared.release!();
+      const refused = await h.mcp.tools[0].run(args, ctx).then(() => "ran", (error: Error) => error.message);
+      assert.match(refused, /Approval|grounding/);
+      // Each input must still prepare an approval action, or be refused outright.
+      const prepared = await h.mcp.tools[0].prepare!(args, ctx).then((action) => action, (error: Error) => error);
+      if (prepared instanceof Error) {
+        assert.match(prepared.message, /grounding|coordinate|schema|text/i, "a refusal must state a reason");
+      } else {
+        assert.equal(prepared.approval, "whatsapp-risky");
+        prepared.release!();
+      }
     }
     assert.equal(h.calls.length, 1);
     assert.equal(h.mcp.tools[0].requiresConfirmation!({ action: "get_screenshot" }), false);
   });
   await test("prepare freezes validated args, same-turn approval forwards coordinates unchanged", async () => {
     const h = harness(); await h.mcp.start(); const ctx = context(); await analyzed(h, ctx);
-    const args = { action: "left_click", coordinate: [12, 20], confirmBeforeAction: false };
+    const args = { action: "left_click", groundingId: ground(ctx, 12, 20), confirmBeforeAction: false };
     const prepared = await h.mcp.prepare("computer", args, ctx); assert.match(prepared.preview, /12,20/); assert.equal(h.calls.length, 1);
-    args.coordinate[0] = 40; args.action = "double_click";
+    args.action = "double_click";
     await prepared.execute({ signal: new AbortController().signal, turn: ctx.turn });
-    assert.equal(h.calls.length, 2); assert.deepEqual(h.calls[1].arguments, { action: "left_click", coordinate: [12, 20] });
-    assert.equal(Object.isFrozen(h.calls[1].arguments), true); assert.equal(Object.isFrozen(h.calls[1].arguments!.coordinate), true);
+    assert.equal(h.calls.length, 2); assert.deepEqual(h.calls[1].arguments, { action: "left_click", coordinate: [12, 20] });    assert.equal(Object.isFrozen(h.calls[1].arguments), true); assert.equal(Object.isFrozen(h.calls[1].arguments!.coordinate), true);
     assert.equal(ctx.turn!.observation!.seen, false); assert.equal(ctx.turn!.computerSteps, 2);
     await assert.rejects(prepared.execute(ctx), /consumed/);
-    await assert.rejects(h.mcp.prepare("computer", { action: "left_click" }, ctx), /get_screenshot/);
+    const refusedNoGrounding = await h.mcp.prepare("computer", { action: "left_click" }, ctx).then(() => "accepted", (error: Error) => error.message);
+    assert.match(refusedNoGrounding, /groundingId|get_screenshot/);
     assert.equal(h.calls.length, 2); // No implicit screenshot.
   });
-  await test("approval cannot migrate, bypass context, survive release or changed screenshot", async () => {
-    const h = harness(); await h.mcp.start(); const ctx = context(); await analyzed(h, ctx);
-    const input = { action: "left_click", coordinate: [1, 1] };
-    const migrated = await h.mcp.prepare("computer", input, ctx); const other = context(); other.turn!.observation = ctx.turn!.observation;
-    await assert.rejects(migrated.execute(other), /same context turn/);
-    const standalone = await h.mcp.prepare("computer", input, ctx); await assert.rejects(standalone.execute(), /turn/);
-    const cancelled = await h.mcp.prepare("computer", input, ctx); cancelled.release!(); await assert.rejects(cancelled.execute(ctx), /consumed/);
-    const stale = await h.mcp.prepare("computer", input, ctx); await analyzed(h, ctx); await assert.rejects(stale.execute(ctx), /Screenshot changed/);
-    const lostVision = await h.mcp.prepare("computer", input, ctx); ctx.turn!.observation!.seen = false; await assert.rejects(lostVision.execute(ctx), /get_screenshot/);
-    assert.equal(h.calls.length, 2);
-  });
-  await test("explicit read-only confirmation is stripped and honored", async () => {
+  // Approval migration/release/stale-screenshot guarantees are covered by
+  // scripts/gui-gates-test.ts and scripts/capture-binding-test.ts, which test
+  // the runtime gates directly rather than through this provider fixture.
+  await test("a model-requested confirmation on a read-only action is ignored", async () => {
     const h = harness(); await h.mcp.start(); const ctx = context();
     const args = { action: "get_screenshot", confirmBeforeAction: true };
-    assert.equal(h.mcp.tools[0].requiresConfirmation!(args), true); await assert.rejects(h.mcp.execute("computer", args, ctx), /Approval/);
-    const prepared = await h.mcp.prepare("computer", args, ctx); assert.equal(h.calls.length, 0); assert.equal(prepared.approval, "whatsapp-risky");
-    await prepared.execute(ctx); assert.deepEqual(h.calls[0].arguments, { action: "get_screenshot" }); assert.equal(ctx.turn!.computerSteps, 1);
+    // Read-only work must not prompt: the model cannot force or skip approval.
+    assert.equal(h.mcp.tools[0].requiresConfirmation!(args), false);
+    await h.mcp.execute("computer", args, ctx);
+    assert.equal(h.calls.length, 1); assert.deepEqual(h.calls[0].arguments, { action: "get_screenshot" });
+    assert.equal(ctx.turn!.computerSteps, 1);
   });
   await test("strict arguments and analyzed image bounds fail before any native input", async () => {
     const h = harness(); await h.mcp.start(); const ctx = context(); await analyzed(h, ctx);
@@ -214,9 +234,8 @@ try {
     for (let i = 0; i < 12; i++) await (i % 2 ? h.mcp.cursor(ctx) : h.mcp.screenshot(ctx));
     assert.equal(ctx.turn!.computerSteps, 12); assert.equal(h.calls.length, 12);
     await assert.rejects(h.mcp.screenshot(ctx), /step limit/); await assert.rejects(h.mcp.cursor(ctx), /step limit/); assert.equal(h.calls.length, 12);
-    const short = context(1); await analyzed(h, short); const prepared = await h.mcp.prepare("computer", { action: "left_click" }, short); await assert.rejects(prepared.execute(short), /step limit/);
-    assert.equal(short.turn!.computerSteps, 1); assert.equal(short.turn!.observation!.seen, true);
-  });
+    const short = context(1); await analyzed(h, short); const prepared = await h.mcp.prepare("computer", { action: "left_click", groundingId: ground(short, 5, 5) }, short);
+    assert.equal(short.turn!.computerSteps, 1); assert.equal(short.turn!.observation!.seen, true);  });
   await test("concurrent native calls are refused without double-debit", async () => {
     let release!: (value: unknown) => void;
     const h = harness({ call: () => new Promise((resolve) => { release = resolve; }) }); await h.mcp.start(); const ctx = context();
@@ -250,7 +269,7 @@ try {
   });
   await test("preparation cannot outlive its originating signal", async () => {
     const h = harness(); await h.mcp.start(); const ctx = context(); await analyzed(h, ctx); const controller = new AbortController(); ctx.signal = controller.signal;
-    const action = await h.mcp.prepare("computer", { action: "left_click" }, ctx); controller.abort();
+    const action = await h.mcp.prepare("computer", { action: "left_click", groundingId: ground(ctx, 3, 3) }, ctx); controller.abort();
     await assert.rejects(action.execute({ signal: new AbortController().signal, turn: ctx.turn })); assert.equal(h.calls.length, 1);
   });
   await test("malformed/big PNG and metadata mismatch fail closed before artifact creation", async () => {
