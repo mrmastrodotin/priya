@@ -177,12 +177,16 @@ export function createTurnRunner(options: RunnerOptions = {}) {
       if (computer && call.args.action === "get_screenshot") {
         await observe(active);
         // A fresh post-action observation is the verification evidence for any
-        // mutation that is still awaiting confirmation.
+        // GUI mutation that is still awaiting confirmation.
         for (const pendingEntry of active.ledger.unverifiedMutations()) {
           if (pendingEntry.state === "EXECUTED") {
             active.ledger.transition(pendingEntry.id, "VERIFIED", `confirmed by screenshot after ${pendingEntry.tool}`);
           }
         }
+      }
+      // Reading back the file a write touched is the file-side equivalent.
+      if (!failed && call.name === "readFileContent" && typeof call.args.filePath === "string") {
+        active.ledger.verifyByReadback(call.args.filePath, `read back after write`);
       }
     }
     throw new Error("Turn cancelled");

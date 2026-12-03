@@ -91,6 +91,31 @@ export class Ledger {
     return [...this.entries.values()].filter((entry) => entry.kind !== "observe" && (entry.state === "EXECUTED" || entry.state === "AUTHORIZED"));
   }
 
+  /**
+   * Mark pending writes of one path as verified by a read-back of that same path.
+   *
+   * A file change is proven by reading the file, not by looking at the screen.
+   * Only an entry that recorded this exact path and has already executed can be
+   * verified this way; an unrelated read proves nothing.
+   */
+  verifyByReadback(filePath: string, note: string): number {
+    if (!filePath) return 0;
+    let verified = 0;
+    for (const entry of this.entries.values()) {
+      if (entry.state !== "EXECUTED") continue;
+      if (!/^(writeOrEditFile|patchFile|copyOrMoveFile|create_doc)$/.test(entry.tool)) continue;
+      let recorded = "";
+      try { recorded = String((JSON.parse(entry.detail) as { filePath?: unknown }).filePath ?? ""); } catch { recorded = ""; }
+      if (!recorded) continue;
+      if (recorded.toLowerCase() !== filePath.toLowerCase()) continue;
+      entry.state = "VERIFIED";
+      entry.updatedAt = Date.now();
+      entry.verifiedBy = note.slice(0, 200);
+      verified++;
+    }
+    return verified;
+  }
+
   entriesSnapshot(): LedgerEntry[] {
     return [...this.entries.values()].map((entry) => ({ ...entry }));
   }
