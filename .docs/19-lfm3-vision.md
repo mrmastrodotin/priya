@@ -99,6 +99,45 @@ failed with "invalid image coordinates" on a model that was answering correctly.
 `coordinateSpaceFor()` now infers the space from the model name (overridable with
 `VISION_COORDINATE_SPACE`), and `toPixels()` converts before validation.
 
+The owner's stated rule is enforced as written:
+
+```
+X_pixel = X_model / 1000 * W_screen
+Y_pixel = Y_model / 1000 * H_screen
+```
+
+On 1920×1080, a reported (750, 300) must become (1440, 324). That exact case is a
+permanent assertion in `scripts/agent-turn-test.ts`.
+
+**Scale against the capture, not the DPI-scaled size.** This machine reports
+1536×864 logical at 125% DPI, but a full-screen capture is 1920×1080 physical.
+Conversion therefore uses the screenshot's own width and height, which is also
+what the provider expects.
+
+## Who scales what
+
+Only one layer converts, and the conversion is against the capture:
+
+1. `locateControl()` — model grid → **capture pixels**.
+2. `mcp.computer.computer` — capture pixels are forwarded **unchanged**; the
+   upstream provider maps image pixels to screen pixels internally.
+3. `inputGuard()` refuses any coordinate outside the analyzed capture, so a
+   mis-scaled value fails loudly instead of clicking somewhere random.
+
+`locateOnScreen` exists because batching was measured to fail: three controls in
+one query gave 1/3 recall, while one query per control gave 1–3 px accuracy.
+It is read-only — no `prepare()`, no approval, no input.
+
+End-to-end at the owner's real capture size (1920×1080, synthetic window):
+
+| Control | Reported | Actual | Error |
+|---|---|---:|---:|
+| Settings button | 192, 988 | 195, 990 | **4 px** |
+| Search notes box | 718, 150 | 720, 150 | **2 px** |
+| New Note button | 1588, 150 | 1590, 150 | **2 px** |
+
+3/3 located, ~1.2–2.9 s per query.
+
 ## Known limitations
 
 - **Batch grounding is weak.** Asking for three controls at once returned only
@@ -122,6 +161,9 @@ python -I apps/gateway/scripts/ocr-compare.py --model "hf.co/LiquidAI/LFM3-VL-2B
 # Synthetic app-window fixture, then single-target grounding
 node  apps/gateway/scripts/grounding-fixture.mjs
 node  apps/gateway/scripts/grounding-single.mjs "hf.co/LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M"
+
+# End-to-end at the owner's real capture size (1920x1080): 3/3 within 4px
+npx tsx apps/gateway/scripts/click-e2e-test.ts
 
 # Full pipeline through the real converter and embedding store
 npx tsx apps/gateway/scripts/ocr-ingestion-probe.ts
