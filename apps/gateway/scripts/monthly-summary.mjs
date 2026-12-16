@@ -20,7 +20,7 @@ function loadDotEnv() {
 }
 const env = { ...loadDotEnv(), ...process.env };
 const host = (env.OLLAMA_HOST ?? "http://127.0.0.1:11434").replace(/\/+$/, "");
-const model = env.OLLAMA_MODEL ?? "defyma85/gemma-4-E4B-it-ultra-uncensored-heretic-Q4_K_M_gguf";
+const model = env.OLLAMA_MODEL ?? "hf.co/LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M";
 const embedModel = env.OLLAMA_EMBED_MODEL ?? "all-minilm:l6-v2";
 
 const month = process.argv[2] ?? new Date().toISOString().slice(0, 7);

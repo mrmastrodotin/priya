@@ -19,11 +19,23 @@ export interface EngineOptions {
   maxComputerSteps?: number;
   maxSteps?: number;
   embed?: (text: string) => Promise<Float32Array>;
+  /** Reason and execute one step at a time instead of pushing a full upfront plan. */
+  stepByStep?: boolean;
+  /** Feed screenshot images directly into the main model stream. */
+  unifiedVision?: boolean;
+  /** Enable per-step thinking tokens during task execution. */
+  think?: boolean;
+  onThinking?: (text: string, step?: number) => void;
+  onStep?: (info: { step: number; phase: "thinking" | "tool" | "observe"; detail: string }) => void;
 }
 interface Current { runner: ReturnType<typeof createTurnRunner>; taskId: number | null; strategyIds: number[]; title: string | null; actions: string[] }
 
-/** Requests that deserve a planned task rather than a plain chat reply. */
-const ACTION_RE = /\b(write|save|store|patch|edit|refactor|fix|copy|move|delete|remove|rename|run|execute|build|compile|install|open|launch|start\s+(?:the\s+)?app|screenshot|click|type|organize|send|reply\s+to|search\s+for|find|list|show\s+me|check\s+(?:my|the)|inspect|clean|backup|export|summari[sz]e\s+(?:my|the))\b/i;
+/** Requests that deserve a multi-step task rather than a plain chat reply. */
+const ACTION_RE = /\b(write|save|store|patch|edit|refactor|fix|copy|move|delete|remove|rename|run|execute|build|compile|install|open|launch|start\s+(?:the\s+)?app|screenshot|click|type|press|scroll|play|navigate|browse|minimize|minimise|maximize|maximise|restore|close|hide|focus|switch|resize|drag|hover|select|zoom|mute|unmute|pause|stop|toggle|refresh|reload|organize|send|reply\s+to|search\s+for|find|list|show\s+me|check\s+(?:my|the)|inspect|clean|backup|export|summari[sz]e\s+(?:my|the)|(?:is|are)\s+(?:there\s+)?any\b.*\b(?:file|folder|director(?:y|ies)|download|desktop|document|window|tab|app)s?)\b/i;
+
+export function isTaskRequest(question: string): boolean {
+  return ACTION_RE.test(question);
+}
 const PLAN_SCHEMA = { type: "object", properties: { title: { type: "string" }, steps: { type: "array", items: { type: "string" } } }, required: ["title", "steps"] } as const;
 const MAX_LIBRARY = 200;
 const LEARN_MIN_ACTIONS = 2;
@@ -38,13 +50,23 @@ function enqueue<T>(work: () => Promise<T>): Promise<T> {
 }
 
 function verifyNote(name: string, args: Record<string, unknown>, result: string): string | undefined {
-  if (result.startsWith("ERROR:")) return "Treat this as a failure. Do not retry the identical call; adjust the approach once or stop honestly.";
+  if (result.startsWith("ERROR:")) {
+    const extra = /Screenshot\/cursor actions do not accept/i.test(result)
+      ? ' Pass ONLY {"action":"get_screenshot"} with NO text or coordinate field.'
+      : (name.startsWith("mcp.computer.")
+        ? " Computer MCP failed; do not repeat it — use windowControl or uiInspect/uiAction if applicable, or stop honestly."
+        : "");
+    return `Treat this as a failure.${extra} Do not retry the identical call; adjust the approach once or stop honestly.`;
+  }
   if (/^(patchFile|writeOrEditFile|copyOrMoveFile)$/.test(name)) return "Before declaring success, confirm the change with readFileContent (or listDirectory).";
   if (/^(runPowerShell|terminal_exec)$/.test(name)) return "Read the exit code in this result; a nonzero exit is a failure, not a success.";
   if (name.startsWith("mcp.computer.") && args.action !== "get_screenshot" && args.action !== "get_cursor_position") return "Take get_screenshot and check the visible outcome before any further input or success claim.";
   if (name === "openApplication") return "The application is now open. Do NOT launch it again; take mcp.computer.computer get_screenshot and continue with the next step from what is visible.";
   if (name === "locateOnScreen") return "Pass these exact x,y and the same captureId to one computer input action; do not locate the same control again unless the screenshot changed.";
   if (/^(sendEmail|notifyMeOnWhatsApp|send_whatsapp|sendWhatsAppFile)$/.test(name)) return "The tool result is authoritative; never claim delivery beyond it.";
+  if (name === "listDirectory" && result.includes('"truncated":true')) {
+    return 'This listing was truncated and did not include every entry in the directory. Before concluding something is absent, check remaining files with a higher limit, sortBy:"size", or searchFiles using query:"*" and relevant extensions for the requested file type.';
+  }
   return undefined;
 }
 
@@ -62,11 +84,13 @@ export function createTaskEngine(options: EngineOptions) {
     current = undefined;
   };
   const shared = { chat: options.chat, screenshot: options.screenshot, observe: options.observe,
+    unifiedVision: options.unifiedVision, think: options.think, onThinking: options.onThinking, onStep: options.onStep,
     maxComputerSteps: options.maxComputerSteps, maxSteps: options.maxSteps };
   const buildRunner = (taskLike: boolean, authorize?: EngineStartOptions["authorize"]) => createTurnRunner({
     ...shared, authorize,
     ...(taskLike ? {
       errorTolerance: 1,
+      stopGate: true,
       verify: verifyNote,
       onResult: (info) => {
         const active = current;
@@ -104,7 +128,7 @@ export function createTaskEngine(options: EngineOptions) {
       if (active.taskId) tasks.update(active.taskId, { status: "awaiting_approval" });
       return result;
     }
-    const failed = result.reply.startsWith("ERROR:") || result.reply.includes("limit reached") || result.reply.includes("not authorized");
+    const failed = result.reply.startsWith("ERROR:") || result.reply.startsWith("I stopped:") || result.reply.includes("limit reached") || result.reply.includes("not authorized");
     const outcome = failed ? "failed" : "success";
     if (active.taskId) {
       tasks.update(active.taskId, { status: failed ? "failed" : "done", result: result.reply, error: failed ? result.reply.slice(0, 300) : null });
@@ -165,6 +189,25 @@ export function createTaskEngine(options: EngineOptions) {
       current = mine;
       return enqueue(async () => {
         try {
+          if (options.stepByStep) {
+            let vector: Float32Array | null = null;
+            try { vector = await embed(question); } catch { /* lexical strategy retrieval still works */ }
+            const strategies = memory.strategyCandidates(question, 2, vector).filter((item) => item.score > 0.12);
+            const strategyBlock = strategies.map((item) => `- Proven strategy (${item.source}): ${item.body.slice(0, 600)}`).join("\n");
+            const title = question.trim().slice(0, 80) || "Untitled task";
+            const systemPrompt = messages[0]?.content ?? "";
+            mine.taskId = tasks.create({ title, question, plan: [question.trim().slice(0, 200)], systemPrompt, strategyIds: strategies.map((item) => item.id) });
+            mine.strategyIds = strategies.map((item) => item.id);
+            mine.title = title;
+            const planned = [...messages];
+            const stepMessage: ChatMessage = {
+              role: "system",
+              content: `## Step-by-step execution\nThink concisely one step at a time. Observe the current state (or attached screenshot directly). If you already have enough evidence to answer the owner's request, respond directly in 1–2 short, clear sentences with no unnecessary explanation, no tool names, and NO [TOOL: ...] marker. Otherwise, emit ONLY ONE [TOOL: ...] call matching the exact argsSchema from the system prompt for the immediate next step, wait for the result, verify it, and continue until done.${strategyBlock ? `\n\n## Proven strategy reference\n${strategyBlock}` : ""}`,
+            };
+            planned.splice(1, 0, stepMessage);
+            options.log(`task started (step-by-step): ${title}`);
+            return await finalize(await runner.start(planned, question, initialReply, initialStats));
+          }
           const plan = await planTask(question).catch(() => null);
           if (current !== mine) throw new Error("Task was cancelled while planning or queued");
           if (!plan) {

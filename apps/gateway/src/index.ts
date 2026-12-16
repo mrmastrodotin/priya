@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
-import { config, root, dataRoot } from "./config.js";
+import { config, root, dataRoot, isUnifiedVision } from "./config.js";
 import { streamChat, type ChatMessage } from "./ollama.js";
 import { Session, SessionManager } from "./session.js";
 import { MemoryStore } from "./memory.js";
@@ -12,7 +12,7 @@ import { gatherMemoryContext, queryForRecall, documentScope } from "./recall.js"
 import { createReviewWorker } from "./review.js";
 import { researchTopic } from "./research.js";
 import { registerAllTools, toolInstructions, parseToolCall, runTool, toolNeedsConfirmation, prepareTool, stopTools } from "./tools/index.js";
-import { createTaskEngine, type TaskEngine } from "./agent/engine.js";
+import { createTaskEngine, isTaskRequest, type TaskEngine } from "./agent/engine.js";
 import { TaskStore } from "./agent/taskStore.js";
 import { seedStrategies } from "./agent/seed.js";
 import type { TurnResult } from "./agent/turn.js";
@@ -27,6 +27,7 @@ import { createPromptBuilder } from "./conversation.js";
 import { createWhatsAppBridge } from "./whatsapp/bridge.js";
 import { createChannelConversation } from "./channel.js";
 import { cleanupMedia } from "./whatsapp/media.js";
+import { createToolMarkupStreamFilter, stripInternalMarkup } from "./sanitize.js";
 import { notifyMeOnWhatsApp } from "./whatsapp/tools.js";
 import type { ToolTurn } from "./tools/registry.js";
 import { skillsPromptBlock, getSkill, draftSkill } from "./skills.js";
@@ -278,7 +279,7 @@ function send(ws: WebSocket, obj: unknown): void {
 /** Speak a reply with her locked voice (Phase 5) — always non-fatal. */
 async function speakReply(ws: WebSocket, text: string): Promise<void> {
   try {
-    const clean = text.replace(/\[TOOL:[\s\S]*$/g, "").replace(/[*_`#]/g, "").slice(0, 800);
+    const clean = stripInternalMarkup(text).replace(/[*_`#]/g, "").slice(0, 800);
     const ttsRes = await fetch(`${config.voiceServiceUrl}/tts`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -604,6 +605,11 @@ wss.on("connection", (ws) => {
   const interactions = new InteractionSession();
   const confirmations = new ActionConfirmations();
   const engine = createTaskEngine({ memory, tasks, channel: "browser", log,
+    stepByStep: true,
+    unifiedVision: isUnifiedVision(),
+    think: config.taskThink,
+    onThinking: (text, step) => send(ws, { type: "thinking", text, ...(step !== undefined ? { step } : {}) }),
+    onStep: (info) => send(ws, { type: "step", step: info.step, phase: info.phase, detail: info.detail }),
     screenshot: (context) => runTool("mcp.computer.computer", { action: "get_screenshot" }, context),
     observe: async (turn, question, context) => {
       if (!turn.observation) throw new Error("Screenshot unavailable");
@@ -618,10 +624,11 @@ wss.on("connection", (ws) => {
   let taskQuestionForApproval = "";
   const offerResult = async (result: TurnResult): Promise<string> => {
     if (!result.pending) {
-      deliver(ws, { type: "done", reply: result.reply, background: true });
-      session.push("user", taskQuestion); session.push("assistant", result.reply);
-      rememberExchange(taskQuestion, result.reply);
-      return result.reply;
+      const cleanReply = stripInternalMarkup(result.reply);
+      deliver(ws, { type: "done", reply: cleanReply, background: true });
+      session.push("user", taskQuestion); session.push("assistant", cleanReply);
+      rememberExchange(taskQuestion, cleanReply);
+      return cleanReply;
     }
     const turn = engine.turn!;
     const callbacks = { context: { signal: turn.signal, turn },
@@ -740,7 +747,9 @@ wss.on("connection", (ws) => {
     // Desktop/file action approval in this window (used when WhatsApp is unpaired).
     if (msg.type === "confirm_os_action") {
       const result = await localApprovals.confirm(msg.confirmationId);
-      send(ws, { type: "info", message: result });
+      if (result.startsWith("ERROR:") || result.startsWith("Action ended") || result === "Awaiting your approval in this window. Nothing was changed yet.") {
+        send(ws, { type: "info", message: result });
+      }
       return;
     }
     if (msg.type === "cancel_os_action") {
@@ -1227,27 +1236,45 @@ wss.on("connection", (ws) => {
         return;
       }
 
-      let stats = await streamChat(messages, {
-        onFirstToken: () => send(ws, { type: "first-token" }),
-        onDelta: (t) => {
-          reply += t;
-          send(ws, { type: "delta", text: t });
-        },
-      });
-
-      // Choice/quiz answers never authorize an OS or messaging action.
-      if (!selectionReply && parseToolCall(reply)) {
+      let stats;
+      if (!selectionReply && !quizActive && isTaskRequest(text)) {
         taskQuestion = text;
-        const result = await engine.start(messages, text, reply, stats);
+        const result = await engine.start(messages, text);
         if (result.pending) {
           reply = await offerResult(result);
-          send(ws, { type: "done", stats, reply });
+          send(ws, { type: "done", stats: result.stats, reply });
           return;
         }
-        reply = result.reply; stats = result.stats ?? stats;
+        reply = result.reply;
+        stats = result.stats ?? { loadMs: 0, promptTokens: 0, evalTokens: 0, evalTps: 0, firstTokenMs: 0, totalMs: 0 };
+      } else {
+        const deltaFilter = createToolMarkupStreamFilter((clean) => {
+          send(ws, { type: "delta", text: clean });
+        });
+        stats = await streamChat(messages, {
+          onFirstToken: () => send(ws, { type: "first-token" }),
+          onThinking: (t) => send(ws, { type: "thinking", text: t }),
+          onDelta: (t) => {
+            reply += t;
+            deltaFilter.push(t);
+          },
+        });
+        deltaFilter.flush();
+
+        // Choice/quiz answers never authorize an OS or messaging action.
+        if (!selectionReply && parseToolCall(reply)) {
+          taskQuestion = text;
+          const result = await engine.start(messages, text, reply, stats);
+          if (result.pending) {
+            reply = await offerResult(result);
+            send(ws, { type: "done", stats, reply });
+            return;
+          }
+          reply = result.reply; stats = result.stats ?? stats;
+        }
       }
 
-      reply = reply.replace(/\[TOOL:[\s\S]*$/, "").trim();
+      reply = stripInternalMarkup(reply);
       const choice = extractChoice(reply);
       if (choice.choice && !interactions.quiz) {
         try {
@@ -1288,7 +1315,7 @@ wss.on("connection", (ws) => {
       activeRequests--;
       const finalEvent = terminal as { type: string; reply?: string };
       if (finalEvent.type === "done" && finalEvent.reply === undefined && streamedReply) {
-        finalEvent.reply = streamedReply.replace(/\[TOOL:[\s\S]*$/, "").trim();
+        finalEvent.reply = stripInternalMarkup(streamedReply);
       }
       deliver(ws, finalEvent);
     }

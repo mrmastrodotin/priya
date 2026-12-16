@@ -1,5 +1,6 @@
 import path from "node:path";
 import { sanitizedEnvironment, validatedCwd, validatedExecutable, type SubprocessRunner } from "../runtime/subprocess.js";
+import { POWERSHELL_EXECUTABLE } from "../system/terminal.js";
 import type { ToolDef } from "../tools/registry.js";
 import { assessDocumentSafety, deriveWindowId, type WindowIdentity, type WindowProbe } from "./window.js";
 
@@ -17,8 +18,16 @@ import { assessDocumentSafety, deriveWindowId, type WindowIdentity, type WindowP
  *  - the result is the real automation response, never a narration
  */
 const HELPER = "ui-automation.ps1";
-const OBSERVE_OPS = new Set(["activeWindow", "find"]);
+const OBSERVE_OPS = new Set(["activeWindow", "find", "list"]);
 const INPUT_OPS = new Set(["invoke", "focus", "setValue"]);
+const WINDOW_MUTATE_OPS = new Set([
+  "minimize_all",
+  "minimize_window",
+  "maximize_window",
+  "restore_window",
+  "focus_window",
+  "close_window",
+]);
 
 export interface UiToolDeps {
   runner: SubprocessRunner;
@@ -47,12 +56,15 @@ interface HelperResponse {
   dirty?: boolean;
   action?: string;
   method?: string;
+  windowTitle?: string;
+  controls?: Array<{ name?: string; automationId?: string; controlType?: string; enabled?: boolean }>;
+  windows?: Array<{ hwnd?: string; pid?: number; title?: string; processName?: string; minimized?: boolean }>;
 }
 
 export function createUiAutomationTools(deps: UiToolDeps): ToolDef[] {
   async function call(op: string, extra: Record<string, unknown> = {}, signal?: AbortSignal): Promise<HelperResponse> {
     const cwd = await validatedCwd(deps.cwd);
-    const executable = await validatedExecutable("powershell.exe");
+    const executable = await validatedExecutable(POWERSHELL_EXECUTABLE);
     const script = path.join(cwd, "scripts", HELPER);
     const result = await deps.runner({
       executable,
@@ -82,12 +94,12 @@ export function createUiAutomationTools(deps: UiToolDeps): ToolDef[] {
   return [
     {
       name: "uiInspect",
-      description: "Read-only: identify the active window (process, title, unsaved-changes marker) or find one named control in it. Performs no input.",
-      argsSchema: '{"op": "activeWindow"|"find", "name": string(optional), "automationId": string(optional)}',
+      description: "Read-only: identify the active window (activeWindow), list its visible interactive controls (list), or find one named control in it (find). Performs no input.",
+      argsSchema: '{"op": "activeWindow"|"list"|"find", "name": string(optional), "automationId": string(optional)}',
       timeoutMs: 25_000,
       run: async (args, context) => {
         const op = typeof args.op === "string" ? args.op : "activeWindow";
-        if (!OBSERVE_OPS.has(op)) return "ERROR: uiInspect only supports op activeWindow or find.";
+        if (!OBSERVE_OPS.has(op)) return "ERROR: uiInspect only supports op activeWindow, list, or find.";
         if (op === "find") nameArgs(args);
         try {
           const response = await call(op, op === "find" ? nameArgs(args) : {}, context?.signal);
@@ -107,6 +119,12 @@ export function createUiAutomationTools(deps: UiToolDeps): ToolDef[] {
               dirty: identity.dirty,
               safeToModify: safety.safe,
               note: safety.safe ? "This window can be acted on." : safety.reason,
+            });
+          }
+          if (op === "list") {
+            return JSON.stringify({
+              windowTitle: response.windowTitle ?? "",
+              controls: response.controls ?? [],
             });
           }
           return JSON.stringify({
@@ -168,6 +186,65 @@ export function createUiAutomationTools(deps: UiToolDeps): ToolDef[] {
             if (!recheck.safe) throw new Error(`Refusing UI input: ${recheck.reason}`);
             const response = await call(op, { ...selector, ...(op === "setValue" ? { value: args.value } : {}) }, signal);
             return JSON.stringify({ executed: true, op, method: response.method, control: response.name, windowId });
+          },
+        };
+      },
+    },
+    {
+      name: "windowControl",
+      description: "List visible Windows desktop windows (read-only list_windows), or minimize all windows (minimize_all), or minimize/maximize/restore/focus/close one window by title or active foreground window (requires approval).",
+      argsSchema: '{"action": "list_windows"|"minimize_all"|"minimize_window"|"maximize_window"|"restore_window"|"focus_window"|"close_window", "title": string(optional)}',
+      timeoutMs: 25_000,
+      requiresConfirmation: (args) => {
+        const action = typeof args.action === "string" ? args.action : "";
+        return action !== "list_windows";
+      },
+      run: async (args, context) => {
+        const action = typeof args.action === "string" ? args.action : "";
+        if (action !== "list_windows") {
+          return "Approval required: prepare and confirm this exact window action before execution.";
+        }
+        try {
+          const response = await call("list_windows", {}, context?.signal);
+          return JSON.stringify({ windows: response.windows ?? [] });
+        } catch (error) {
+          return `ERROR: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      },
+      prepare: async (args, context) => {
+        const action = typeof args.action === "string" ? args.action : "";
+        if (!WINDOW_MUTATE_OPS.has(action)) {
+          throw new Error("windowControl prepare supports minimize_all, minimize_window, maximize_window, restore_window, focus_window, or close_window");
+        }
+        const rawTitle = typeof args.title === "string" ? args.title.trim() : "";
+        if (rawTitle.length > 200) throw new Error("Window title selector is too long");
+        const targetDesc = action === "minimize_all"
+          ? "All open windows"
+          : rawTitle
+            ? `Window matching "${rawTitle}"`
+            : "Active foreground window";
+        const preview = [
+          `Window control action: ${action}`,
+          `Target: ${targetDesc}`,
+        ].join("\n");
+
+        let consumed = false;
+        return {
+          preview,
+          approval: "whatsapp-risky" as const,
+          release: () => { consumed = true; },
+          execute: async (execution) => {
+            if (consumed) throw new Error("Window action approval already consumed or cancelled");
+            consumed = true;
+            const signal = execution?.signal ?? context?.signal;
+            const extra = action !== "minimize_all" && rawTitle ? { title: rawTitle } : {};
+            const response = await call(action, extra, signal);
+            return JSON.stringify({
+              executed: true,
+              action: response.action ?? action,
+              ...(response.title ? { title: response.title } : {}),
+              ...(response.hwnd ? { hwnd: response.hwnd } : {}),
+            });
           },
         };
       },

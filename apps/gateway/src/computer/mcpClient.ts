@@ -482,7 +482,9 @@ export function createComputerMcp(options: ComputerMcpOptions) {
             const tool: ToolDef = {
               name,
               description: `Local desktop MCP ${native.name}. Current turn required. Call get_screenshot and analyze it before input; inputs need whatsapp-risky approval. Native calls including screenshots consume a maximum of 12 steps. Coordinates are screenshot IMAGE pixels, forwarded unchanged.`,
-              argsSchema: JSON.stringify(compactSchema(schema)),
+              argsSchema: native.name === "computer"
+                ? '{"action": "get_screenshot"|"get_cursor_position"|"key"|"type"|"left_click"|"double_click"|"right_click"|"mouse_move"|"scroll", "text"?: string(ONLY for key/type/scroll), "groundingId"?: string(ONLY for pointer actions, from locateOnScreen)}'
+                : JSON.stringify(compactSchema(schema)),
               timeoutMs: timeoutMs + closeTimeoutMs + 100,
               requiresConfirmation: (args) => {
                 try {

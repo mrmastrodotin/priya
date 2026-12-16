@@ -86,7 +86,7 @@
       if (!res.ok) {
         dot.className = "dot dot--down";
         label.textContent = "gateway offline";
-        pill.title = "The gateway is not answering on 127.0.0.1:3000";
+        pill.title = "The gateway is not answering at " + (location.host || "127.0.0.1");
         return;
       }
       var h = res.data || {};

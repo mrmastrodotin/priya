@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import ts from "typescript";
 import { ActionConfirmations } from "../src/confirmations.js";
 import { InteractionSession, QUESTION_SCHEMA, extractChoice, publicQuestionText, publicAnswerText } from "../src/interactions.js";
+import { createToolMarkupStreamFilter, stripInternalMarkup } from "../src/sanitize.js";
 
 const source = fs.readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
 const handler = source.slice(source.indexOf('wss.on("connection"'), source.indexOf('server.listen('));
@@ -44,6 +45,8 @@ const context = vm.createContext({
   }, lastDocId: null, lastDocName: "", skillsPromptBlock() { return ""; }, getSkill() { return null; },
   documentScope() { return null; },
   toolHint() { return ""; }, parseToolCall() { return null; },
+  isUnifiedVision() { return true; }, isTaskRequest() { return false; },
+  createToolMarkupStreamFilter, stripInternalMarkup,
   // Cloud escalation is owner-named only; this fixture keeps it off so chat stays local.
   wantsEscalation() { return false; }, stripEscalationTrigger(text) { return text; },
   escalationStatus() { return { configured: false, enabled: false, model: "", endpointHost: null }; },
@@ -120,6 +123,18 @@ try {
   assert.match(stopped.find(event => event.type === 'done').reply, /1\/1 correct/);
   const stale = await request({ type: 'interaction_answer', interactionId: block.id, selectedIds: ['option-2'] });
   assert.equal(stale.at(-1).type, 'error');
+
+  // Verify normal chat emits thinking events separately and strips leaked [TOOL:] from deltas and done.reply.
+  context.streamChat = async (_messages, callbacks) => {
+    callbacks.onThinking?.("Checking silently");
+    callbacks.onDelta('Here is it. [TOOL: unknownTool {"a":1}]');
+    return { evalTokens: 2, evalTps: 20, firstTokenMs: 100, totalMs: 200 };
+  };
+  const filtered = await request({ type: "chat", text: "Hello there" });
+  assert.equal(filtered.find(e => e.type === "thinking")?.text, "Checking silently");
+  const joinedDeltas = filtered.filter(e => e.type === "delta").map(e => e.text).join("");
+  assert.equal(joinedDeltas.includes("[TOOL:"), false);
+  assert.equal(filtered.at(-1).reply, "Here is it.");
   const page = fs.readFileSync(new URL("../../../web/index.html", import.meta.url), "utf8");
   assert.equal(page.includes('id="newChat"'), false, "new conversation must not appear in the menu");
   assert.equal(page.includes('newChat.'), false, "removed button must not leave runtime references");

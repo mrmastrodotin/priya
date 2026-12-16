@@ -103,6 +103,8 @@ try {
     assert.equal(classifyOperation("mcp.computer.computer", { action: "get_screenshot" }), "observe");
     assert.equal(classifyOperation("mcp.computer.computer", { action: "left_click" }), "mutate");
     assert.equal(classifyOperation("uiInspect", {}), "observe");
+    assert.equal(classifyOperation("windowControl", { action: "list_windows" }), "observe");
+    assert.equal(classifyOperation("windowControl", { action: "minimize_all" }), "mutate");
     assert.equal(classifyOperation("writeOrEditFile", {}), "destructive");
     assert.equal(classifyOperation("totally-unknown-tool", {}), "destructive");
 

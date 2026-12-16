@@ -56,9 +56,79 @@ end {
   # The foreground window, not "the first child with a handle". Picking the
   # wrong window would make every document-safety check meaningless.
   Add-Type -Namespace Priya -Name Native -MemberDefinition @'
+public delegate bool EnumWindowsProc(System.IntPtr hWnd, System.IntPtr lParam);
+
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern System.IntPtr GetForegroundWindow();
+
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, System.IntPtr lParam);
+
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool IsWindowVisible(System.IntPtr hWnd);
+
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern int GetWindowText(System.IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern int GetWindowTextLength(System.IntPtr hWnd);
+
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern uint GetWindowThreadProcessId(System.IntPtr hWnd, out uint lpdwProcessId);
+
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool IsIconic(System.IntPtr hWnd);
+
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);
+
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool SetForegroundWindow(System.IntPtr hWnd);
+
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool PostMessage(System.IntPtr hWnd, uint Msg, System.IntPtr wParam, System.IntPtr lParam);
+
+public static System.IntPtr[] ListVisibleWindows() {
+  var list = new System.Collections.Generic.List<System.IntPtr>();
+  EnumWindows(delegate(System.IntPtr hWnd, System.IntPtr lParam) {
+    if (IsWindowVisible(hWnd) && GetWindowTextLength(hWnd) > 0) {
+      list.Add(hWnd);
+    }
+    return true;
+  }, System.IntPtr.Zero);
+  return list.ToArray();
+}
+
+public static string ReadWindowTitle(System.IntPtr hWnd) {
+  int len = GetWindowTextLength(hWnd);
+  if (len <= 0) return "";
+  var sb = new System.Text.StringBuilder(len + 1);
+  GetWindowText(hWnd, sb, sb.Capacity);
+  return sb.ToString();
+}
 '@
+
+  function Get-VisibleWindowList {
+    $handles = [Priya.Native]::ListVisibleWindows()
+    $out = @()
+    foreach ($h in $handles) {
+      $title = [Priya.Native]::ReadWindowTitle($h)
+      if ([string]::IsNullOrWhiteSpace($title)) { continue }
+      [uint32]$procId = 0
+      [void][Priya.Native]::GetWindowThreadProcessId($h, [ref]$procId)
+      $procName = ""
+      try { $procName = (Get-Process -Id ([int]$procId) -ErrorAction Stop).ProcessName } catch { }
+      $out += @{
+        hwnd        = [string]$h.ToInt64()
+        rawHwnd     = $h
+        pid         = [int]$procId
+        title       = $title
+        processName = $procName
+        minimized   = [bool][Priya.Native]::IsIconic($h)
+      }
+    }
+    return $out
+  }
 
   function Get-TargetWindow {
     $hwnd = [Priya.Native]::GetForegroundWindow()
@@ -68,6 +138,68 @@ public static extern System.IntPtr GetForegroundWindow();
       if ($element) { return $element }
     } catch { }
     return $null
+  }
+
+  if ($req.op -eq "list_windows") {
+    $wins = @(Get-VisibleWindowList | ForEach-Object {
+      @{
+        hwnd        = $_.hwnd
+        pid         = $_.pid
+        title       = $_.title
+        processName = $_.processName
+        minimized   = $_.minimized
+      }
+    })
+    Write-Result @{ ok = $true; windows = $wins }
+    exit 0
+  }
+
+  if ($req.op -eq "minimize_all") {
+    $shell = New-Object -ComObject Shell.Application
+    $shell.MinimizeAll()
+    Write-Result @{ ok = $true; action = "minimize_all" }
+    exit 0
+  }
+
+  if ($req.op -in @("minimize_window", "maximize_window", "restore_window", "focus_window", "close_window")) {
+    $query = if ($req.title) { ([string]$req.title).Trim() } else { "" }
+    $targetHwnd = [System.IntPtr]::Zero
+    $targetTitle = ""
+    if ($query.Length -gt 0) {
+      $allWins = @(Get-VisibleWindowList)
+      $match = $allWins | Where-Object { $_.title.IndexOf($query, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1
+      if (-not $match) {
+        $match = $allWins | Where-Object { $_.processName.IndexOf($query, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1
+      }
+      if ($match) {
+        $targetHwnd = $match.rawHwnd
+        $targetTitle = $match.title
+      }
+    } else {
+      $fg = [Priya.Native]::GetForegroundWindow()
+      if ($fg -ne [System.IntPtr]::Zero) {
+        $targetHwnd = $fg
+        $targetTitle = [Priya.Native]::ReadWindowTitle($fg)
+      }
+    }
+    if ($targetHwnd -eq [System.IntPtr]::Zero) { Fail "No matching window found" }
+    switch ($req.op) {
+      "minimize_window" { [void][Priya.Native]::ShowWindow($targetHwnd, 6) }
+      "maximize_window" { [void][Priya.Native]::ShowWindow($targetHwnd, 3) }
+      "restore_window"  { [void][Priya.Native]::ShowWindow($targetHwnd, 9) }
+      "focus_window"    {
+        if ([Priya.Native]::IsIconic($targetHwnd)) { [void][Priya.Native]::ShowWindow($targetHwnd, 9) }
+        [void][Priya.Native]::SetForegroundWindow($targetHwnd)
+      }
+      "close_window"    { [void][Priya.Native]::PostMessage($targetHwnd, 0x0010, [System.IntPtr]::Zero, [System.IntPtr]::Zero) }
+    }
+    Write-Result @{
+      ok     = $true
+      action = [string]$req.op
+      title  = $targetTitle
+      hwnd   = [string]$targetHwnd.ToInt64()
+    }
+    exit 0
   }
 
   if ($req.op -eq "activeWindow") {
@@ -92,6 +224,49 @@ public static extern System.IntPtr GetForegroundWindow();
   # Locate the foreground window for the remaining operations.
   $window = Get-TargetWindow
   if (-not $window) { Fail "No foreground window found" }
+
+  if ($req.op -eq "list") {
+    $wantedTypes = @(
+      [System.Windows.Automation.ControlType]::Button,
+      [System.Windows.Automation.ControlType]::Edit,
+      [System.Windows.Automation.ControlType]::TabItem,
+      [System.Windows.Automation.ControlType]::MenuItem,
+      [System.Windows.Automation.ControlType]::CheckBox,
+      [System.Windows.Automation.ControlType]::ComboBox,
+      [System.Windows.Automation.ControlType]::Hyperlink,
+      [System.Windows.Automation.ControlType]::ListItem,
+      [System.Windows.Automation.ControlType]::Document
+    )
+    $typeConds = @()
+    foreach ($ct in $wantedTypes) {
+      $typeConds += New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $ct)
+    }
+    $orCond = New-Object System.Windows.Automation.OrCondition($typeConds)
+    $all = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
+    $controls = @()
+    foreach ($el in $all) {
+      if ($controls.Count -ge 40) { break }
+      try {
+        $cur = $el.Current
+        if ($cur.IsPassword -or $cur.IsOffscreen) { continue }
+        $name = [string]$cur.Name
+        $aid = [string]$cur.AutomationId
+        if ([string]::IsNullOrWhiteSpace($name) -and [string]::IsNullOrWhiteSpace($aid)) { continue }
+        $controls += @{
+          name         = $name
+          automationId = $aid
+          controlType  = [string]$cur.ControlType.ProgrammaticName
+          enabled      = [bool]$cur.IsEnabled
+        }
+      } catch { }
+    }
+    Write-Result @{
+      ok          = $true
+      windowTitle = [string]$window.Current.Name
+      controls    = @($controls)
+    }
+    exit 0
+  }
 
   $conditions = @()
   if ($req.name) {

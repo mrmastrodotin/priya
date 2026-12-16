@@ -27,6 +27,7 @@ registerTool({ ...tool("late", async () => ""), prepare: async () => {
 assert.match((await prepareTool("late", {})).preview, /ERROR: Tool timed out/);
 await new Promise((resolve) => setTimeout(resolve, 55)); assert.equal(released, 1);
 assert.equal(parseToolCall('Text\n[TOOL: prepared {}]')?.name, "prepared");
+assert.equal(parseToolCall('[TOOL: prepared {"ok": true}')?.name, "prepared", "valid JSON object tolerates missing final bracket");
 assert.equal(parseToolCall('```\n[TOOL: prepared {}]'), null);
 assert.equal(parseToolCall('[TOOL: prepared []]'), null);
 // Local models emit Windows paths with single backslashes inside JSON. Those

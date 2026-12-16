@@ -1,4 +1,5 @@
 import path from "node:path";
+import { POWERSHELL_EXECUTABLE } from "../system/terminal.js";
 import { sanitizedEnvironment, validatedExecutable, validatedCwd, type SubprocessRunner } from "../runtime/subprocess.js";
 
 /**
@@ -71,7 +72,7 @@ export function createWindowProbe(options: { runner: SubprocessRunner; cwd: stri
   return async (): Promise<WindowIdentity | null> => {
     try {
       const cwd = await validatedCwd(options.cwd);
-      const executable = await validatedExecutable("powershell.exe");
+      const executable = await validatedExecutable(POWERSHELL_EXECUTABLE);
       const script = path.resolve(cwd, HELPER);
       const result = await options.runner({
         executable,

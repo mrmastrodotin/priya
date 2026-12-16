@@ -104,7 +104,7 @@ export async function extractAndStore(
   const convo = exchanges
     .map((e) => `Owner said: ${e.user}\nPriya replied: ${e.assistant}`)
     .join("\n---\n");
-  const existing = memory.listActive(30);
+  const existing = config.extractSupersede ? memory.listActive(30) : [];
   const existingList =
     existing.map((f) => `${f.id}. [${f.category}] ${f.fact}`).join("\n") || "(none)";
   const existingById = new Map(existing.map((f) => [f.id, f]));
@@ -113,7 +113,9 @@ export async function extractAndStore(
     { role: "system" as const, content: extractorPrompt },
     {
       role: "user" as const,
-      content: `Existing facts (id. [category] fact):\n${existingList}\n\nConversation:\n${convo}`,
+      content: config.extractSupersede
+        ? `Existing facts (id. [category] fact):\n${existingList}\n\nConversation:\n${convo}`
+        : `Extract ONLY new durable facts stated by the Owner in this conversation (return {"facts": []} if none):\n\nConversation:\n${convo}`,
     },
   ];
 

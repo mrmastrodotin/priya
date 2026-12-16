@@ -78,14 +78,15 @@ async function bounded<T>(work: (context: ToolExecutionContext) => Promise<T>, m
 }
 
 export function toolInstructions(query?: string): string {
+  const needsPointer = !query || /screen|screenshot|desktop|click|mouse|keyboard|type|press|scroll|chrome|edge|browser|youtube|play|music|gmail|computer|resize|drag|hover|shortcut|hotkey|zoom/i.test(query);
   const relevant = (name: string): boolean => {
     if (!query) return true;
     if (name === "search_memory") return true;
-    if (/file|folder|director|code|document|patch|edit|copy|move|read|write|search|list/i.test(query) && /File|Directory|create_doc|searchFiles|readFileContent/.test(name)) return true;
-    if (/run|build|script|terminal|powershell|open|launch|app|chrome|browser|desktop/i.test(query) && /PowerShell|Application|terminal_exec/.test(name)) return true;
-    if (/screen|desktop|click|mouse|keyboard|type|chrome|browser|gmail|whatsapp desktop|computer/i.test(query) && name.startsWith("mcp.computer.")) return true;
-    // The coordinate lookup is only useful alongside desktop control.
-    if (/screen|desktop|click|mouse|drag|scroll|select|button|field|search/i.test(query) && name === "locateOnScreen") return true;
+    if (/file|folder|director|download|code|document|patch|edit|copy|move|read|write|search|list/i.test(query) && /File|Directory|create_doc|searchFiles|readFileContent/.test(name)) return true;
+    if (/run|build|script|powershell|command|cwd|location|date|time|open|launch|app|chrome|edge|browser|youtube|play|music|mute|volume|pause/i.test(query) && /PowerShell|Application/.test(name)) return true;
+    if (/terminal_exec|\.exe\b|executable|binary/i.test(query) && name === "terminal_exec") return true;
+    if (/window|tab|tabs|minimize|minimise|maximize|maximise|restore|close|hide|focus|switch|ui/i.test(query) && (name === "windowControl" || name === "uiInspect" || name === "uiAction")) return true;
+    if (needsPointer && (name.startsWith("mcp.computer.") || name === "locateOnScreen")) return true;
     if (/email|gmail|mail|inbox/i.test(query) && /Email/.test(name)) return true;
     return /whatsapp|notify|send/i.test(query) && /WhatsApp|send_whatsapp/.test(name);
   };
@@ -99,8 +100,9 @@ export function toolInstructions(query?: string): string {
     pathsLine,
     "To use one, end your reply with exactly one line and nothing after it:", '[TOOL: tool_name {"arg": "value"}]',
     "The gateway will return a result or an approval preview. Never invent results or repeat uncertain side effects.",
-    registry.has("locateOnScreen") ? "For desktop input: take a screenshot, call locateOnScreen with one control name, then pass its groundingId to the pointer action. Do NOT send coordinates; the runtime supplies the point and refuses ones you invent." : "",
-    registry.has("uiAction") ? "Prefer uiInspect/uiAction for native Windows controls: address them by name or automationId instead of pixel clicking. Never touch a window that uiInspect reports as unsafeToModify." : "",
+    (needsPointer && registry.has("locateOnScreen")) ? 'For desktop input: call mcp.computer.computer with ONLY {"action":"get_screenshot"} (no text/coordinate), then call locateOnScreen with one control name and pass its groundingId to the pointer action (or use {"action":"key","text":"..."} for shortcuts). Do NOT invent coordinates.' : "",
+    registry.has("windowControl") ? "For minimizing, maximizing, restoring, focusing, closing, or listing desktop windows/tabs (e.g. minimize all tabs/windows), call windowControl directly instead of pixel clicking or saying you cannot." : "",
+    registry.has("uiAction") ? "Prefer uiInspect/uiAction for native Windows controls (use uiInspect op:'list' to list control names): address them by name or automationId instead of pixel clicking. Never touch a window that uiInspect reports as unsafeToModify." : "",
     "Enabled tools: " + available.map((tool) => tool.name).join(", "), ...lines].filter(Boolean).join("\n");
 }
 
@@ -126,7 +128,7 @@ export function parseToolCall(text: string): { name: string; args: Record<string
   const last = lines.at(-1) ?? "";
   if (!/^\[TOOL:/.test(last) || (text.match(/\[TOOL:/g) ?? []).length !== 1) return null;
   if ((text.slice(0, text.lastIndexOf(last)).match(/^\s*```/gm) ?? []).length % 2 !== 0) return null;
-  const marker = last.match(/^\[TOOL:\s*([A-Za-z0-9_.-]+)\s+(\{.*\})\s*\]$/);
+  const marker = last.match(/^\[TOOL:\s*([A-Za-z0-9_.-]+)\s+(\{.*\})\s*\]?$/);
   if (!marker || marker[2].length > 20_000) return null;
   try {
     let args: unknown;

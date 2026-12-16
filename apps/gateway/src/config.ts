@@ -98,13 +98,18 @@ export const config = {
   port: Number(env.PORT ?? 3000),
   ollamaHost: normalizeOllamaHost(env.OLLAMA_HOST ?? "http://127.0.0.1:11434"),
   ollamaModel:
-    env.OLLAMA_MODEL ?? "defyma85/gemma-4-E4B-it-ultra-uncensored-heretic-Q4_K_M_gguf",
+    env.OLLAMA_MODEL ?? "hf.co/LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M",
   keepAlive: env.OLLAMA_KEEP_ALIVE ?? "30m",
   numCtx: Number(env.OLLAMA_NUM_CTX ?? 4096),
   // The Gemma E4B variant "thinks" by default (~25–50 s stall before the first
   // visible token). Companion chat runs with thinking off; extraction (Phase 3)
   // may turn it on. Set OLLAMA_THINK=true to re-enable.
   think: (env.OLLAMA_THINK ?? "false") === "true",
+  // Multi-step task orchestrator enables step-by-step thinking by default so
+  // LFM3 reasons one step at a time instead of pushing all actions at once.
+  taskThink: (env.TASK_THINK ?? "true") === "true",
+  // "auto" feeds vision + text in the same stream when ollamaModel is multimodal.
+  unifiedVision: (env.UNIFIED_VISION ?? "auto").trim().toLowerCase(),
   workingMemoryTurns: Number(env.WORKING_MEMORY_TURNS ?? 20),
   // Phase 3 extraction: how long after the last exchange before the quiet
   // memory-review pass runs (ms), and whether it may use thinking.
@@ -171,7 +176,7 @@ export const config = {
   requireConfirmationForRisky: (env.REQUIRE_CONFIRMATION_FOR_RISKY ?? "true") !== "false",
   allowedRootPaths: allowedRootPaths(),
   fileBackupsDir: path.resolve(dataRoot, "file_backups"),
-  whatsappEnabled: (env.WHATSAPP_ENABLED ?? "true") === "true",
+  whatsappEnabled: (env.WHATSAPP_ENABLED ?? "false") === "true",
   toolTimeoutMs: positiveInteger("TOOL_TIMEOUT_MS", 60_000),
   // How long a browser approval card stays actionable. Long enough for the owner
   // to read a full frozen preview before deciding; still bounded.
@@ -230,3 +235,10 @@ export const config = {
     env.LIVE_USER_AGENT ??
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
 };
+
+/** True when the central execution model accepts vision + text in one stream. */
+export function isUnifiedVision(): boolean {
+  if (config.unifiedVision === "true") return true;
+  if (config.unifiedVision === "false") return false;
+  return config.ollamaModel === config.docOcrModel || /\b(lfm3|vl|vision|omni)\b/i.test(config.ollamaModel);
+}

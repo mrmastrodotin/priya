@@ -47,6 +47,14 @@
   .message--priya { align-self: stretch; }
   .message--system { color: var(--muted); font-size: 13px; }
   .message--error { color: var(--danger); }
+  .thinking { width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-size: 13px; color: var(--muted); }
+  .thinking + .message--priya { margin-top: -16px; }
+  .thinking__summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; color: var(--faint); font-size: 13px; user-select: none; }
+  .thinking__summary::-webkit-details-marker { display: none; }
+  .thinking__summary::before { content: "▸"; font-size: 11px; transition: transform var(--t-fast) var(--ease); }
+  .thinking[open] > .thinking__summary::before { transform: rotate(90deg); }
+  .thinking__summary:hover { color: var(--ink-2); }
+  .thinking__body { padding: 8px 12px 10px; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; max-height: 280px; overflow-y: auto; }
   .typing { color: var(--muted); font-size: 14px; }
   .jump { position: absolute; right: max(24px, calc((100vw - 720px) / 2)); bottom: 12px; background: var(--surface-2); border: 1px solid var(--line-strong); color: var(--ink); }
   .composer-dock { flex: none; padding: 10px max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
@@ -142,6 +150,7 @@
   var jump = document.getElementById("jump");
   var ws = null, connected = false, busy = false, uploading = false, voiceReady = false;
   var bubble = null, rawReply = "", pendingInteraction = null, typing = null, retry = 0, reconnectTimer = null, everConnected = false;
+  var thinkingBox = null, thinkingSummary = null, thinkingBody = null, rawThinking = "", lastThinkingStep = null;
   var recorder = null, media = null, playing = null, recordingTimer = null, clockTimer = null;
   var micPending = false, recording = false, discardRecording = false, micGeneration = 0, recordingStarted = 0;
   var chunks = [], submittedInteractionId = null;
@@ -181,8 +190,35 @@
     if (on && !typing) { typing = P.el("div", "typing", "Priya is working…"); thread.appendChild(typing); if (atBottom()) scrollBottom(); }
     if (!on && typing) { typing.remove(); typing = null; }
   }
+  function appendThinking(text, step) {
+    if (typeof text !== "string" || !text) return;
+    var follow = atBottom(), welcome = document.getElementById("welcome");
+    if (welcome) welcome.remove();
+    shell.classList.remove("is-empty");
+    if (!thinkingBox) {
+      thinkingBox = P.el("details", "thinking");
+      thinkingSummary = P.el("summary", "thinking__summary", "Thinking…");
+      thinkingBody = P.el("div", "thinking__body");
+      thinkingBox.appendChild(thinkingSummary);
+      thinkingBox.appendChild(thinkingBody);
+      if (bubble && bubble.parentNode === thread) thread.insertBefore(thinkingBox, bubble);
+      else thread.appendChild(thinkingBox);
+    }
+    if (step != null && lastThinkingStep != null && step !== lastThinkingStep && rawThinking) {
+      rawThinking += "\n\n";
+    }
+    if (step != null) lastThinkingStep = step;
+    rawThinking += text;
+    thinkingBody.textContent = rawThinking;
+    if (follow) scrollBottom();
+  }
   function settle() {
     busy = false; setTyping(false);
+    if (thinkingBox) {
+      if (!rawThinking.trim()) thinkingBox.remove();
+      else if (thinkingSummary) thinkingSummary.textContent = "Show thinking";
+    }
+    thinkingBox = null; thinkingSummary = null; thinkingBody = null; rawThinking = ""; lastThinkingStep = null;
     if (bubble && !rawReply && !pendingInteraction) bubble.remove();
     bubble = null; rawReply = ""; pendingInteraction = null; updateControls();
   }
@@ -355,11 +391,22 @@
     ws.onmessage = function (e) {
       var m; try { m = JSON.parse(e.data); } catch (_) { return; }
       if (m.type === "start") {
+        if (thinkingBox && !rawThinking.trim()) thinkingBox.remove();
+        thinkingBox = null; thinkingSummary = null; thinkingBody = null; rawThinking = ""; lastThinkingStep = null;
         if (bubble && !rawReply && !pendingInteraction) bubble.remove();
         rawReply = ""; pendingInteraction = null; bubble = addMessage("priya", ""); setTyping(true); return;
       }
+      if (m.type === "thinking") {
+        appendThinking(m.text, m.step); return;
+      }
+      if (m.type === "step") {
+        if (typing && m.detail) typing.textContent = m.detail;
+        else if (busy && m.detail) stateLabel.textContent = m.detail;
+        return;
+      }
       if (m.type === "delta") {
-        setTyping(false); if (!bubble) bubble = addMessage("priya", "");
+        setTyping(false); if (thinkingSummary && rawThinking.trim()) thinkingSummary.textContent = "Show thinking";
+        if (!bubble) bubble = addMessage("priya", "");
         var follow = atBottom(); rawReply += m.text; bubble.textContent = rawReply;
         if (follow) scrollBottom(); return;
       }
@@ -387,7 +434,9 @@
         function osAct(type) {
           if (!ws || ws.readyState !== WebSocket.OPEN || busy) return;
           osApprove.disabled = true; osCancel.disabled = true;
-          busy = true; updateControls(); ws.send(JSON.stringify({ type: type, confirmationId: osId }));
+          busy = true;
+          if (type === "confirm_os_action") setTyping(true);
+          updateControls(); ws.send(JSON.stringify({ type: type, confirmationId: osId }));
         }
         osApprove.addEventListener("click", function () { osAct("confirm_os_action"); });
         osCancel.addEventListener("click", function () { osAct("cancel_os_action"); });

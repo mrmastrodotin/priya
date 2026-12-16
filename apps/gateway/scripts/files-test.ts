@@ -156,7 +156,12 @@ try {
     put("sizes/small.bin", Buffer.alloc(10)); put("sizes/large.bin", Buffer.alloc(9000)); put("sizes/mid.bin", Buffer.alloc(400));
     const bySize = JSON.parse(await get("listDirectory").run({ directoryPath: fixture("sizes"), sortBy: "size", limit: 2 }));
     assert.equal(bySize.entries.length, 2); assert.match(bySize.entries[0].path, /large\.bin$/); assert.equal(bySize.entries[0].bytes, 9000);
-    assert.match(bySize.entries[1].path, /mid\.bin$/); assert.equal(bySize.entries[1].bytes, 400); assert.equal(bySize.truncated, true);
+    assert.match(bySize.entries[1].path, /mid\.bin$/); assert.equal(bySize.entries[1].bytes, 400); assert.equal(bySize.truncated, true); assert.equal(bySize.total, 3);
+    const multiExt = JSON.parse(await get("searchFiles", reads).run({ rootDir: listing, query: "*", extension: "*.txt, .md" }));
+    assert.ok(multiExt.entries.some((entry: { path: string }) => entry.path === fixture("listing/one/needle.txt")));
+    const blankExt = JSON.parse(await get("searchFiles", reads).run({ rootDir: listing, query: "*needle*", extension: "" }));
+    assert.ok(blankExt.entries.some((entry: { path: string }) => entry.path === fixture("listing/one/needle.txt")));
+    await assert.rejects(get("searchFiles", reads).run({ rootDir: listing, query: "*", extension: "../bad" }), /Invalid filename extension/);
     const byName = JSON.parse(await get("listDirectory").run({ directoryPath: fixture("sizes") }));
     assert.equal(byName.entries.find((entry: { path: string }) => entry.path.endsWith("small.bin")).bytes, 10);
     await assert.rejects(get("listDirectory").run({ directoryPath: fixture("sizes"), sortBy: "date" }), /sortBy/);

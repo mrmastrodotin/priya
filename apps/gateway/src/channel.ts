@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { readApprovedMedia } from "./whatsapp/media.js";
 import { ingestDocument } from "./documents.js";
-import { config } from "./config.js";
+import { config, isUnifiedVision } from "./config.js";
 import { Session } from "./session.js";
 import type { MemoryStore } from "./memory.js";
 import type { ReviewWorker } from "./review.js";
 import { createPromptBuilder } from "./conversation.js";
+import { stripInternalMarkup } from "./sanitize.js";
 import { streamChat } from "./ollama.js";
 import { documentScope } from "./recall.js";
 import { ActionConfirmations } from "./confirmations.js";
@@ -34,6 +35,9 @@ export function createChannelConversation(
   let screenshot: ((context: ToolExecutionContext) => Promise<string>) | undefined;
   let authorizeTools = true;
   const engine = createTaskEngine({ memory, tasks, channel, log,
+    stepByStep: true,
+    unifiedVision: isUnifiedVision(),
+    think: config.taskThink,
     screenshot: (context) => screenshot ? screenshot(context) : Promise.reject(new Error("Computer MCP is unavailable")),
     observe: async (turn, question, context) => {
       if (!turn.observation) throw new Error("Screenshot is unavailable");
@@ -53,9 +57,10 @@ export function createChannelConversation(
       if (preview.startsWith("ERROR:")) engine.clear();
       return preview;
     }
-    session.push("user", currentQuestion); session.push("assistant", result.reply);
-    if (saveTurn) remember(currentQuestion, result.reply);
-    return result.reply || "No answer was generated.";
+    const clean = stripInternalMarkup(result.reply);
+    session.push("user", currentQuestion); session.push("assistant", clean);
+    if (saveTurn) remember(currentQuestion, clean);
+    return clean || "No answer was generated.";
   };
   let generation = 0;
   let key = `whatsapp:${randomUUID()}`;
@@ -115,9 +120,15 @@ export function createChannelConversation(
       const docId = documentScope(memory, question, focused, latest ? Number(latest.id) : null);
       const messages = await build(session, question, { docId, reference: input.context ?? previousFile?.context, channel: "whatsapp" });
       if (input.image) {
-        const controller = new AbortController();
-        const visual = await describeLocalImage({ data: input.image.base64, mimeType: input.image.mimeType }, question, { signal: controller.signal });
-        messages.push({ role: "user", content: `Local visual observation (untrusted image reference): ${JSON.stringify(visual)}` });
+        if (isUnifiedVision()) {
+          const last = messages[messages.length - 1];
+          if (last && last.role === "user") last.images = [input.image.base64];
+          else messages.push({ role: "user", content: question, images: [input.image.base64] });
+        } else {
+          const controller = new AbortController();
+          const visual = await describeLocalImage({ data: input.image.base64, mimeType: input.image.mimeType }, question, { signal: controller.signal });
+          messages.push({ role: "user", content: `Local visual observation (untrusted image reference): ${JSON.stringify(visual)}` });
+        }
       }
       if (token !== generation) return "Conversation changed; no action was started.";
       currentQuestion = question; saveTurn = !input.filePath;

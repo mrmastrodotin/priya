@@ -35,6 +35,9 @@ export function classifyOperation(tool: string, args: Record<string, unknown> = 
     const action = typeof args.action === "string" ? args.action : "";
     return OBSERVE_ACTIONS.has(action) ? "observe" : "mutate";
   }
+  if (tool === "windowControl") {
+    return args.action === "list_windows" ? "observe" : "mutate";
+  }
   if (DESTRUCTIVE_TOOLS.has(tool)) return "destructive";
   if (MUTATE_TOOLS.has(tool)) return "mutate";
   if (OBSERVE_TOOLS.has(tool)) return "observe";

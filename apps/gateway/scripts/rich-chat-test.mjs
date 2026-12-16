@@ -559,3 +559,27 @@ test('fatal interaction errors preserve selections and permit answer/next retrie
   f.receive({ type: 'interaction', interaction: { ...quiz, id: 'fixture-retry-next' } });
   f.receive({ type: 'done' }); f.idle();
 });
+
+test('thinking renders in a collapsed-by-default expandable block separate from the reply', async t => {
+  const f = await fixture(t); await f.open();
+  f.send('Explain step by step');
+  f.receive({ type: 'start' });
+  f.receive({ type: 'step', step: 1, phase: 'thinking', detail: 'Thinking about next step…' });
+  assert.equal(f.thread.querySelectorAll('.message--system').length, 0, 'step updates must not clutter message history');
+  assert.equal(f.thread.querySelector('.typing').textContent, 'Thinking about next step…');
+  f.receive({ type: 'thinking', step: 1, text: 'First inspect ' });
+  f.receive({ type: 'thinking', step: 1, text: 'available options.' });
+  const details = f.thread.querySelector('details.thinking');
+  assert.ok(details, 'thinking block created');
+  assert.equal(details.open, false, 'thinking starts collapsed');
+  assert.equal(details.querySelector('.thinking__body').textContent, 'First inspect available options.');
+  f.receive({ type: 'delta', text: 'Direct answer.' });
+  f.receive({ type: 'done', reply: 'Direct answer.' }); f.idle();
+  assert.equal(details.querySelector('.thinking__summary').textContent, 'Show thinking');
+  const reply = f.thread.querySelector('.message--priya');
+  assert.equal(details.nextElementSibling, reply, 'thinking block stays outside and above the reply bubble');
+  assert.equal(reply.querySelector('.rich-markdown').textContent.trim(), 'Direct answer.');
+  assert.equal(reply.textContent.includes('First inspect'), false);
+  details.open = true;
+  assert.equal(details.open, true, 'user can expand thinking details');
+});
